@@ -11,6 +11,7 @@ align_ext = "0.1.0"
 spin = "0.9.4"
 log = "0.4"
 riscv = { version = "0.11.1", features = ["s-mode"] }
+osdk-frame-allocator = "0.16.1"
 
 id-alloc = "0.1.0"
 int-to-c-enum = "0.1.0"

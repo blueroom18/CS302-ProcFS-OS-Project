@@ -1,3 +1,5 @@
+const EAT_MEM: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/eat_mem");
 const EXEC: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/exec");
 const FORK: &[u8] =
@@ -8,6 +10,8 @@ const INIT_PROC: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/init_proc");
 const PIPE: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/pipe");
+const PROC_DEMO: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_demo");
 const RAMFS: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/ramfs");
 const READ_STDIN: &[u8] =
@@ -24,11 +28,13 @@ const WAIT: &[u8] =
 pub fn init() {
     super::USER_PROGS.call_once(|| {
         let mut user_progs = alloc::collections::btree_map::BTreeMap::new();
+        user_progs.insert("eat_mem", EAT_MEM);
         user_progs.insert("exec", EXEC);
         user_progs.insert("fork", FORK);
         user_progs.insert("hello_world", HELLO_WORLD);
         user_progs.insert("init_proc", INIT_PROC);
         user_progs.insert("pipe", PIPE);
+        user_progs.insert("proc_demo", PROC_DEMO);
         user_progs.insert("ramfs", RAMFS);
         user_progs.insert("read_stdin", READ_STDIN);
         user_progs.insert("reparent", REPARENT);
