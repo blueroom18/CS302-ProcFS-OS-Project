@@ -6,7 +6,7 @@ pub mod ramfs;
 pub mod util;
 
 use crate::error::{Errno, Error, Result};
-use core::time::Duration;
+use core::{any::Any, time::Duration};
 
 use alloc::{
     boxed::Box,
@@ -35,12 +35,13 @@ pub trait FileSystem: Send + Sync {
     fn root_inode(&self) -> Arc<dyn Inode>;
 }
 
-pub trait Inode: Send + Sync {
+pub trait Inode: Send + Sync + 'static {
     fn open(self: Arc<Self>, name: String) -> Arc<dyn Inode>;
     fn read_at(&self, offset: usize, writer: VmWriter) -> Result<usize>;
     fn write_at(&self, offset: usize, reader: VmReader) -> Result<usize>;
     fn metadata(&self) -> &InodeMeta;
     fn size(&self) -> usize;
+    fn as_any(&self) -> &dyn Any;
 }
 
 pub struct InodeMeta {
@@ -98,6 +99,10 @@ impl VirtualRootInode {
 }
 
 impl Inode for VirtualRootInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
     fn open(self: Arc<Self>, name: String) -> Arc<dyn Inode> {
         match normalize_path(&name) {
             None => self,

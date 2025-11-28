@@ -1,4 +1,5 @@
 use alloc::vec;
+use core::any::Any;
 use ostd::{
     early_print,
     mm::{Fallible, FallibleVmRead, VmReader, VmWriter},
@@ -13,6 +14,7 @@ use core::str;
 pub trait FileLike: Sync + Send {
     fn read(&self, writer: VmWriter) -> Result<usize>;
     fn write(&self, reader: VmReader) -> Result<usize>;
+    fn as_any(&self) -> &dyn Any;
 }
 
 pub struct Stdin;
@@ -50,6 +52,10 @@ impl FileLike for Stdin {
     fn write(&self, _buf: VmReader) -> Result<usize> {
         Err(Error::new(Errno::ENOSYS))
     }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 pub struct Stdout;
@@ -68,6 +74,10 @@ impl FileLike for Stdout {
 
         Ok(buffer.len())
     }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 pub struct Stderr;
@@ -85,5 +95,9 @@ impl FileLike for Stderr {
         early_print!("{}", str::from_utf8(&buffer).unwrap());
 
         Ok(buffer.len())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }

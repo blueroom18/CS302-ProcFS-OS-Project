@@ -7,7 +7,7 @@ use log::debug;
 use ostd::mm::{FallibleVmRead, Vaddr, VmWriter};
 
 use crate::error::Result;
-use crate::fs::file_table::FileEntry;
+use crate::fs::{file_table::FileEntry, procfs::ProcDirHandle, util::FileInode};
 use crate::process::Process;
 use crate::syscall::SyscallReturn;
 
@@ -43,10 +43,14 @@ pub fn sys_openat(
 
     let open_inode = root_inode.open(file_name.to_string());
 
-    let file = crate::fs::util::FileInode::new(open_inode);
-    let fd = current_process
-        .file_table()
-        .insert(FileEntry::new(Arc::new(file)));
+    let file: Arc<dyn crate::fs::FileLike> =
+        if let Some(dir_handle) = ProcDirHandle::try_new(open_inode.clone()) {
+            dir_handle
+        } else {
+            Arc::new(FileInode::new(open_inode))
+        };
+
+    let fd = current_process.file_table().insert(FileEntry::new(file));
 
     Ok(SyscallReturn(fd as _))
 }

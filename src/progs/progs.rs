@@ -8,6 +8,8 @@ const HELLO_WORLD: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/hello_world");
 const INIT_PROC: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/init_proc");
+const LS: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/ls");
 const PIPE: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/pipe");
 const PROC_DEMO: &[u8] =
@@ -33,6 +35,7 @@ pub fn init() {
         user_progs.insert("fork", FORK);
         user_progs.insert("hello_world", HELLO_WORLD);
         user_progs.insert("init_proc", INIT_PROC);
+        user_progs.insert("ls", LS);
         user_progs.insert("pipe", PIPE);
         user_progs.insert("proc_demo", PROC_DEMO);
         user_progs.insert("ramfs", RAMFS);

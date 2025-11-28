@@ -1,10 +1,11 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
+use core::any::Any;
 use ostd::{
     mm::{FallibleVmRead, FallibleVmWrite, VmReader, VmWriter},
     sync::Mutex,
 };
 
-use crate::error::{Errno, Error, Result};
+use crate::error::Result;
 use crate::fs::{Inode, InodeMeta};
 
 pub struct RamInode {
@@ -13,6 +14,10 @@ pub struct RamInode {
 }
 
 impl Inode for RamInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
     fn read_at(&self, offset: usize, mut writer: ostd::mm::VmWriter) -> Result<usize> {
         let data = self.data.lock();
         if offset >= data.len() {
@@ -57,7 +62,7 @@ impl Inode for RamInode {
         &self.metadata
     }
 
-    fn open(self: Arc<Self>, name: String) -> Arc<dyn Inode> {
+    fn open(self: Arc<Self>, _name: String) -> Arc<dyn Inode> {
         self
     }
 }

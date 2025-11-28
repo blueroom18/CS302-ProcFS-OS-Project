@@ -6,10 +6,37 @@
 #include <stdio.h>
 
 #define NUM 1024
+#define MAX_ARGS 32
 
 int execute(char *command)
 {
-    if (strcmp(command, "exit") == 0)
+    while (*command == ' ' || *command == '\t')
+    {
+        command++;
+    }
+
+    if (*command == '\0')
+    {
+        return 0;
+    }
+
+    char *argv[MAX_ARGS];
+    int argc = 0;
+    char *saveptr = NULL;
+    char *token = strtok_r(command, " \t", &saveptr);
+    if (!token)
+    {
+        return 0;
+    }
+
+    while (token && argc < MAX_ARGS - 1)
+    {
+        argv[argc++] = token;
+        token = strtok_r(NULL, " \t", &saveptr);
+    }
+    argv[argc] = NULL;
+
+    if (strcmp(argv[0], "exit") == 0)
     {
         exit(0);
     }
@@ -22,7 +49,8 @@ int execute(char *command)
     }
     else if (pid == 0)
     {
-        execl(command, NULL);
+        execv(argv[0], argv);
+        fprintf(stderr, "Unknown command: %s\n", argv[0]);
         exit(EXIT_FAILURE);
     }
     else

@@ -1,6 +1,7 @@
 use crate::error::{Errno, Error, Result};
 use crate::fs::FileLike;
 use alloc::sync::Arc;
+use core::any::Any;
 use ostd::mm::{FrameAllocOptions, PAGE_SIZE, Segment, VmIo, VmReader, VmWriter};
 use spin::Mutex;
 
@@ -86,6 +87,10 @@ impl FileLike for PipeWriter {
 
         Ok(total_written)
     }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 impl FileLike for PipeReader {
@@ -131,5 +136,9 @@ impl FileLike for PipeReader {
 
     fn write(&self, _reader: VmReader) -> Result<usize> {
         Err(Error::new(Errno::EBADF))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }

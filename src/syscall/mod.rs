@@ -2,6 +2,7 @@ mod brk;
 mod clone;
 mod exec;
 mod exit;
+mod getdents64;
 mod open;
 mod pipe;
 mod prlimit;
@@ -40,6 +41,7 @@ pub fn handle_syscall(user_context: &mut UserContext, current_process: &Arc<Proc
     const SYS_READ: usize = 63;
     const SYS_WRITE: usize = 64;
     const SYS_WRITEV: usize = 66;
+    const SYS_GETDENTS64: usize = 61;
     const SYS_EXIT: usize = 93;
     const SYS_EXIT_GROUP: usize = 94;
 
@@ -127,6 +129,9 @@ pub fn handle_syscall(user_context: &mut UserContext, current_process: &Arc<Proc
         }
 
         SYS_WRITE => sys_write(args[0] as _, args[1] as _, args[2] as _, current_process),
+        SYS_GETDENTS64 => {
+            getdents64::sys_getdents64(args[0] as _, args[1] as _, args[2] as _, current_process)
+        }
         SYS_EXIT | SYS_EXIT_GROUP => sys_exit(args[0] as _, current_process),
         SYS_OPENAT => open::sys_openat(
             args[0] as _,
