@@ -1,5 +1,4 @@
 use core::{any::Any, cmp::min, time::Duration};
-
 use alloc::{
     collections::BTreeMap,
     format,
@@ -8,6 +7,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use alloc::boxed::Box;
 use osdk_frame_allocator::load_total_free_size;
 use ostd::{
     boot::{boot_info, memory_region::MemoryRegionType},
@@ -17,14 +17,11 @@ use spin::{Mutex, Once};
 
 use crate::error::{Errno, Error, Result};
 use crate::fs::{FileLike, FileSystem, Inode, InodeMeta};
+use crate::process::current_process;
+use crate::process::Process;
 
 pub struct ProcFS {
-    /**
-     * ProcFS 实例化阶段创建了三个 inode（两个对外文件 + 一个错误占位），
-     * 把两个文件 type 的 inode 作为目录条目放进 ProcDirectoryInode 的 map 中，
-     * 然后把该目录作为 proc 的 root 返回。
-     */
-    root: Arc<ProcDirectoryInode>,
+    root: Arc<ProcDynamicDirectoryInode>,
 }
 
 impl ProcFS {
@@ -32,14 +29,15 @@ impl ProcFS {
         let version_file: Arc<dyn Inode> = Arc::new(ProcVersionInode::new());
         let meminfo_file: Arc<dyn Inode> = Arc::new(ProcMeminfoInode::new());
         let not_found: Arc<dyn Inode> = Arc::new(ProcErrorInode::new(Errno::ENOENT));
+        let self_dir: Arc<dyn Inode> = Arc::new(ProcSelfDirectoryInode::new(not_found.clone()));
 
-        let entries = vec![
+        let static_entries = vec![
             ("version", version_file.clone()),
             ("meminfo", meminfo_file.clone()),
+            ("self", self_dir.clone()),
         ];
 
-        let root = Arc::new(ProcDirectoryInode::new(entries, not_found.clone()));
-
+        let root = Arc::new(ProcDynamicDirectoryInode::new(static_entries, not_found.clone()));
         ProcFS { root }
     }
 }
@@ -48,77 +46,8 @@ impl FileSystem for ProcFS {
     fn name(&self) -> &str {
         "procfs"
     }
-
     fn root_inode(&self) -> Arc<dyn Inode> {
         self.root.clone()
-    }
-}
-
-struct ProcDirectoryInode {
-    entries: BTreeMap<&'static str, Arc<dyn Inode>>,
-    metadata: InodeMeta,
-    not_found: Arc<dyn Inode>,
-}
-
-impl ProcDirectoryInode {
-    fn new(entries: Vec<(&'static str, Arc<dyn Inode>)>, not_found: Arc<dyn Inode>) -> Self {
-        let mut map = BTreeMap::new();
-        for (name, inode) in entries {
-            map.insert(name, inode);
-        }
-        ProcDirectoryInode {
-            entries: map,
-            metadata: InodeMeta {
-                size: 0,
-                atime: Duration::new(0, 0),
-                mtime: Duration::new(0, 0),
-                ctime: Duration::new(0, 0),
-            },
-            not_found,
-        }
-    }
-
-    fn select_child(&self, name: &str) -> Arc<dyn Inode> {
-        self.entries
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| self.not_found.clone())
-    }
-}
-
-impl Inode for ProcDirectoryInode {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn open(self: Arc<Self>, name: String) -> Arc<dyn Inode> {
-        match normalize_single_component(&name) {
-            None => self,
-            Some(component) => {
-                if component.contains('/') {
-                    self.not_found.clone()
-                } else {
-                    // find node by name, not by string
-                    self.select_child(&component)
-                }
-            }
-        }
-    }
-
-    fn read_at(&self, _offset: usize, _writer: VmWriter) -> Result<usize> {
-        Err(Error::new(Errno::EISDIR))
-    }
-
-    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
-        Err(Error::new(Errno::EROFS))
-    }
-
-    fn metadata(&self) -> &InodeMeta {
-        &self.metadata
-    }
-
-    fn size(&self) -> usize {
-        0
     }
 }
 
@@ -152,33 +81,27 @@ impl Inode for ProcMeminfoInode {
     fn as_any(&self) -> &dyn Any {
         self
     }
-
     fn open(self: Arc<Self>, _name: String) -> Arc<dyn Inode> {
         self
     }
-
     fn read_at(&self, offset: usize, mut writer: VmWriter) -> Result<usize> {
         let snapshot = Self::snapshot();
         let bytes = snapshot.as_bytes();
         if offset >= bytes.len() {
             return Ok(0);
         }
-
         let read_len = min(bytes.len() - offset, writer.avail());
         writer
             .write_fallible(&mut VmReader::from(&bytes[offset..offset + read_len]))
             .unwrap();
         Ok(read_len)
     }
-
     fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
         Err(Error::new(Errno::EROFS))
     }
-
     fn metadata(&self) -> &InodeMeta {
         &self.metadata
     }
-
     fn size(&self) -> usize {
         Self::snapshot().len()
     }
@@ -231,35 +154,336 @@ impl Inode for ProcVersionInode {
     fn as_any(&self) -> &dyn Any {
         self
     }
-
     fn open(self: Arc<Self>, _name: String) -> Arc<dyn Inode> {
         self
     }
-
     fn read_at(&self, offset: usize, mut writer: VmWriter) -> Result<usize> {
         let snapshot = Self::snapshot();
         let bytes = snapshot.as_bytes();
         if offset >= bytes.len() {
             return Ok(0);
         }
-
         let read_len = min(bytes.len() - offset, writer.avail());
         writer
             .write_fallible(&mut VmReader::from(&bytes[offset..offset + read_len]))
             .unwrap();
         Ok(read_len)
     }
-
     fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
         Err(Error::new(Errno::EROFS))
     }
-
     fn metadata(&self) -> &InodeMeta {
         &self.metadata
     }
-
     fn size(&self) -> usize {
         Self::snapshot().len()
+    }
+}
+
+pub struct ProcEnvironInode {
+    pid: Option<usize>,
+    metadata: InodeMeta,
+}
+
+impl ProcEnvironInode {
+    pub fn new(pid: Option<usize>) -> Self {
+        ProcEnvironInode {
+            pid,
+            metadata: InodeMeta {
+                size: 0,
+                atime: Duration::new(0, 0),
+                mtime: Duration::new(0, 0),
+                ctime: Duration::new(0, 0),
+            },
+        }
+    }
+
+    fn get_environ_string(&self) -> Result<String> {
+        if let Some(pid) = self.pid {
+            if let Some(process) = Process::get_process(pid) {
+                Ok(process.get_environ_string())
+            } else {
+                Err(Error::new(Errno::ENOENT))
+            }
+        } else {
+            let process = current_process();
+            Ok(process.get_environ_string())
+        }
+    }
+}
+
+impl Inode for ProcEnvironInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn open(self: Arc<Self>, _name: String) -> Arc<dyn Inode> {
+        self
+    }
+    fn read_at(&self, offset: usize, mut writer: VmWriter) -> Result<usize> {
+        let environ_string = self.get_environ_string()?;
+        let bytes = environ_string.as_bytes();
+        if offset >= bytes.len() {
+            return Ok(0);
+        }
+        let read_len = min(bytes.len() - offset, writer.avail());
+        let start = offset;
+        let end = offset + read_len;
+        writer
+            .write_fallible(&mut VmReader::from(&bytes[start..end]))
+            .map_err(|_| Error::new(Errno::EFAULT))?;
+        Ok(read_len)
+    }
+    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
+        Err(Error::new(Errno::EROFS))
+    }
+    fn metadata(&self) -> &InodeMeta {
+        &self.metadata
+    }
+    fn size(&self) -> usize {
+        match self.get_environ_string() {
+            Ok(s) => s.len(),
+            Err(_) => 0,
+        }
+    }
+}
+
+pub struct ProcPidDirectoryInode {
+    pid: usize,
+    entries: BTreeMap<&'static str, Arc<dyn Inode>>,
+    metadata: InodeMeta,
+    not_found: Arc<dyn Inode>,
+}
+
+impl ProcPidDirectoryInode {
+    pub fn new(pid: usize, not_found: Arc<dyn Inode>) -> Self {
+        let environ_file: Arc<dyn Inode> = Arc::new(ProcEnvironInode::new(Some(pid)));
+        let mut entries = BTreeMap::new();
+        entries.insert("environ", environ_file);
+        ProcPidDirectoryInode {
+            pid,
+            entries,
+            metadata: InodeMeta {
+                size: 0,
+                atime: Duration::new(0, 0),
+                mtime: Duration::new(0, 0),
+                ctime: Duration::new(0, 0),
+            },
+            not_found,
+        }
+    }
+
+    fn select_child(&self, name: &str) -> Arc<dyn Inode> {
+        self.entries
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| self.not_found.clone())
+    }
+}
+
+impl Inode for ProcPidDirectoryInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn open(self: Arc<Self>, name: String) -> Arc<dyn Inode> {
+        match normalize_single_component(&name) {
+            None => self,
+            Some(component) => {
+                if component.contains('/') {
+                    self.not_found.clone()
+                } else {
+                    self.select_child(&component)
+                }
+            }
+        }
+    }
+    fn read_at(&self, _offset: usize, _writer: VmWriter) -> Result<usize> {
+        Err(Error::new(Errno::EISDIR))
+    }
+    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
+        Err(Error::new(Errno::EROFS))
+    }
+    fn metadata(&self) -> &InodeMeta {
+        &self.metadata
+    }
+    fn size(&self) -> usize {
+        0
+    }
+}
+
+pub struct ProcSelfDirectoryInode {
+    entries: BTreeMap<&'static str, Arc<dyn Inode>>,
+    metadata: InodeMeta,
+    not_found: Arc<dyn Inode>,
+}
+
+impl ProcSelfDirectoryInode {
+    pub fn new(not_found: Arc<dyn Inode>) -> Self {
+        let environ_file: Arc<dyn Inode> = Arc::new(ProcEnvironInode::new(None));
+        let mut entries = BTreeMap::new();
+        entries.insert("environ", environ_file);
+        ProcSelfDirectoryInode {
+            entries,
+            metadata: InodeMeta {
+                size: 0,
+                atime: Duration::new(0, 0),
+                mtime: Duration::new(0, 0),
+                ctime: Duration::new(0, 0),
+            },
+            not_found,
+        }
+    }
+    fn select_child(&self, name: &str) -> Arc<dyn Inode> {
+        self.entries.get(name)
+            .cloned()
+            .unwrap_or_else(|| self.not_found.clone())
+    }
+}
+
+impl Inode for ProcSelfDirectoryInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn open(self: Arc<Self>, name: String) -> Arc<dyn Inode> {
+        if name.is_empty() {
+            return self;
+        }
+        let parts: Vec<&str> = name.split('/').collect();
+        if parts.len() == 0 {
+            return self;
+        }
+        let first_component = parts[0];
+        let mut current = self.select_child(first_component);
+        for &component in &parts[1..] {
+            if component.is_empty() || component == "." {
+                continue;
+            }
+            if component == ".." {
+                return self.not_found.clone();
+            }
+            current = current.clone().open(component.to_string());
+            if current.as_any().downcast_ref::<ProcErrorInode>().is_some() {
+                return current;
+            }
+        }
+        current
+    }
+    fn read_at(&self, _offset: usize, _writer: VmWriter) -> Result<usize> {
+        Err(Error::new(Errno::EISDIR))
+    }
+    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
+        Err(Error::new(Errno::EROFS))
+    }
+    fn metadata(&self) -> &InodeMeta {
+        &self.metadata
+    }
+    fn size(&self) -> usize {
+        0
+    }
+}
+
+pub struct ProcDynamicDirectoryInode {
+    static_entries: BTreeMap<&'static str, Arc<dyn Inode>>,
+    metadata: InodeMeta,
+    not_found: Arc<dyn Inode>,
+}
+
+impl ProcDynamicDirectoryInode {
+    fn new(static_entries: Vec<(&'static str, Arc<dyn Inode>)>, not_found: Arc<dyn Inode>) -> Self {
+        let mut map = BTreeMap::new();
+        for (name, inode) in static_entries {
+            map.insert(name, inode);
+        }
+        ProcDynamicDirectoryInode {
+            static_entries: map,
+            metadata: InodeMeta {
+                size: 0,
+                atime: Duration::new(0, 0),
+                mtime: Duration::new(0, 0),
+                ctime: Duration::new(0, 0),
+            },
+            not_found,
+        }
+    }
+
+    fn select_child(&self, name: &str) -> Arc<dyn Inode> {
+        if let Some(inode) = self.static_entries.get(name) {
+            return inode.clone();
+        }
+        match name.parse::<usize>() {
+            Ok(pid) => {
+                if Process::get_process(pid).is_some() {
+                    Arc::new(ProcPidDirectoryInode::new(pid, self.not_found.clone()))
+                } else {
+                    self.not_found.clone()
+                }
+            }
+            Err(_) => {
+                self.not_found.clone()
+            }
+        }
+    }
+
+    fn get_all_entries(&self) -> Vec<(&str, DirEntryType)> {
+        let mut entries = Vec::new();
+        for &name in self.static_entries.keys() {
+            let entry_type = if name == "self" {
+                DirEntryType::Directory
+            } else {
+                DirEntryType::Regular
+            };
+            entries.push((name, entry_type));
+        }
+        for process in Process::all_processes() {
+            let pid_str = format!("{}", process.pid());
+            let pid_static = Box::leak(pid_str.into_boxed_str());
+            entries.push((pid_static, DirEntryType::Directory));
+        }
+        entries
+    }
+}
+
+impl Inode for ProcDynamicDirectoryInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn open(self: Arc<Self>, name: String) -> Arc<dyn Inode> {
+        if name.is_empty() {
+            return self;
+        }
+        let parts: Vec<&str> = name.split('/').collect();
+        if parts.is_empty() {
+            return self.not_found.clone();
+        }
+        let first_component = parts[0];
+        let mut current = self.select_child(first_component);
+        if current.as_any().downcast_ref::<ProcErrorInode>().is_some() {
+            return current;
+        }
+        for &component in &parts[1..] {
+            if component.is_empty() || component == "." {
+                continue;
+            }
+            if component == ".." {
+                return self.not_found.clone();
+            }
+            current = current.clone().open(component.to_string());
+            if current.as_any().downcast_ref::<ProcErrorInode>().is_some() {
+                return current;
+            }
+        }
+        current
+    }
+    fn read_at(&self, _offset: usize, _writer: VmWriter) -> Result<usize> {
+        Err(Error::new(Errno::EISDIR))
+    }
+    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
+        Err(Error::new(Errno::EROFS))
+    }
+    fn metadata(&self) -> &InodeMeta {
+        &self.metadata
+    }
+    fn size(&self) -> usize {
+        0
     }
 }
 
@@ -286,39 +510,21 @@ impl Inode for ProcErrorInode {
     fn as_any(&self) -> &dyn Any {
         self
     }
-
     fn open(self: Arc<Self>, _name: String) -> Arc<dyn Inode> {
         self
     }
-
     fn read_at(&self, _offset: usize, _writer: VmWriter) -> Result<usize> {
         Err(Error::new(self.errno))
     }
-
     fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
         Err(Error::new(self.errno))
     }
-
     fn metadata(&self) -> &InodeMeta {
         &self.metadata
     }
-
     fn size(&self) -> usize {
         0
     }
-}
-
-fn normalize_single_component(input: &str) -> Option<String> {
-    let segments = input
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-
-    if segments.is_empty() {
-        return None;
-    }
-
-    Some(segments.join("/"))
 }
 
 fn total_memory_bytes() -> usize {
@@ -338,7 +544,6 @@ fn arch_tag() -> &'static str {
     {
         "riscv64"
     }
-
     #[cfg(not(target_arch = "riscv64"))]
     {
         "unknown-arch"
@@ -347,86 +552,17 @@ fn arch_tag() -> &'static str {
 
 #[allow(dead_code)]
 fn visit_all_subnodes(inode: &Arc<dyn Inode>) -> Vec<ProcDirEntry> {
-    // judge whether inode is directory
-    let maybe_dir = inode.as_any().downcast_ref::<ProcDirectoryInode>();
-
-    /*
-     * Q: how to make connection of inode here and ProcDirectoryInode struct?
-     * A: by downcasting inode to ProcDirectoryInode struct
-     */
-    let mut names = Vec::new();
-    let Some(dir) = maybe_dir else {
-        return names;
-    };
-
-    // visit subnodes(depth == 1 is ok) of the inode by ProcDirectoryInode.select_child() method
-    for (name, inode) in dir.entries.iter() {
-        let entry_type = if inode
-            .as_any()
-            .downcast_ref::<ProcDirectoryInode>()
-            .is_some()
-        {
-            DirEntryType::Directory
-        } else {
-            DirEntryType::Regular
-        };
-        names.push(ProcDirEntry {
-            name: (*name).to_string(),
-            entry_type,
-        });
-    }
-
-    // record all visited inode names in a vector and return it
-    names
-}
-
-#[allow(dead_code)]
-fn visit_proc_path(root: &Arc<ProcDirectoryInode>, path: &str) -> Vec<ProcDirEntry> {
-    let Some(components) = normalize_proc_target(path) else {
-        return Vec::new();
-    };
-
-    let mut current: Arc<dyn Inode> = root.clone();
-    for component in components {
-        let next = current.clone().open(component);
-        if next.as_any().downcast_ref::<ProcErrorInode>().is_some() {
-            return Vec::new();
+    if let Some(dynamic_dir) = inode.as_any().downcast_ref::<ProcDynamicDirectoryInode>() {
+        let mut entries = Vec::new();
+        for (name, entry_type) in dynamic_dir.get_all_entries() {
+            entries.push(ProcDirEntry {
+                name: name.to_string(),
+                entry_type,
+            });
         }
-        current = next;
+        return entries;
     }
-
-    visit_all_subnodes(&current)
-}
-
-fn normalize_proc_target(path: &str) -> Option<Vec<String>> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() || trimmed == "." {
-        return Some(Vec::new());
-    }
-
-    let mut components: Vec<String> = trimmed
-        .split('/')
-        .filter(|segment| !segment.is_empty() && *segment != ".")
-        .map(|segment| segment.to_string())
-        .collect();
-
-    if components.iter().any(|segment| segment == "..") {
-        return None;
-    }
-
-    if trimmed.starts_with('/') {
-        if components.first().map(|c| c.as_str()) != Some("proc") {
-            return None;
-        }
-        components.remove(0);
-        return Some(components);
-    }
-
-    if components.len() == 1 && components[0] == "proc" {
-        return Some(Vec::new());
-    }
-
-    Some(components)
+    Vec::new()
 }
 
 #[derive(Clone)]
@@ -444,8 +580,8 @@ enum DirEntryType {
 impl DirEntryType {
     fn as_dirent_type(self) -> u8 {
         match self {
-            DirEntryType::Directory => 4, // DT_DIR
-            DirEntryType::Regular => 8,   // DT_REG
+            DirEntryType::Directory => 4,
+            DirEntryType::Regular => 8,
         }
     }
 }
@@ -462,14 +598,21 @@ pub struct ProcDirHandle {
 
 impl ProcDirHandle {
     pub fn try_new(inode: Arc<dyn Inode>) -> Option<Arc<Self>> {
-        if inode
+        let is_directory = inode
             .as_any()
-            .downcast_ref::<ProcDirectoryInode>()
-            .is_none()
-        {
+            .downcast_ref::<ProcDynamicDirectoryInode>()
+            .is_some()
+            || inode
+                .as_any()
+                .downcast_ref::<ProcPidDirectoryInode>()
+                .is_some()
+            || inode
+                .as_any()
+                .downcast_ref::<ProcSelfDirectoryInode>()
+                .is_some();
+        if !is_directory {
             return None;
         }
-
         let entries = visit_all_subnodes(&inode);
         Some(Arc::new(ProcDirHandle {
             _inode: inode,
@@ -483,19 +626,16 @@ impl ProcDirHandle {
         let mut written = 0;
         let mut cursor = self.cursor.lock();
         let mut index = *cursor;
-
         while index < self.entries.len() {
             let entry = &self.entries[index];
             let name_bytes = entry.name.as_bytes();
             let record_len = align_up(DIRENT_HEADER_LEN + name_bytes.len() + 1, 8);
-
             if writer.avail() < record_len {
                 if written == 0 {
                     return Err(Error::new(Errno::EINVAL));
                 }
                 break;
             }
-
             let mut buffer = vec![0u8; record_len];
             buffer[0..8].copy_from_slice(&((index + 1) as u64).to_le_bytes());
             buffer[8..16].copy_from_slice(&((index + 1) as u64).to_le_bytes());
@@ -503,14 +643,12 @@ impl ProcDirHandle {
             buffer[18] = entry.entry_type.as_dirent_type();
             buffer[19..19 + name_bytes.len()].copy_from_slice(name_bytes);
             buffer[19 + name_bytes.len()] = 0;
-
             writer
                 .write_fallible(&mut VmReader::from(&buffer[..]))
                 .unwrap();
             written += record_len;
             index += 1;
         }
-
         *cursor = index;
         Ok(written)
     }
@@ -520,12 +658,27 @@ impl FileLike for ProcDirHandle {
     fn read(&self, _writer: VmWriter) -> Result<usize> {
         Err(Error::new(Errno::EISDIR))
     }
-
     fn write(&self, _reader: VmReader) -> Result<usize> {
         Err(Error::new(Errno::EROFS))
     }
-
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+fn normalize_single_component(input: &str) -> Option<&str> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains('/') {
+        return None;
+    }
+    if trimmed == ".." {
+        return None;
+    }
+    if trimmed == "." {
+        return None;
+    }
+    Some(trimmed)
 }

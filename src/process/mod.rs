@@ -6,7 +6,11 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use alloc::boxed::Box;
 use alloc::collections::btree_map::BTreeMap;
+use alloc::string::{String,ToString};
 use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
+use alloc::format;
+ use alloc::vec;
 use log::{debug, info};
 use ostd::arch::cpu::context::UserContext;
 use ostd::arch::qemu::{QemuExitCode, exit_qemu};
@@ -22,6 +26,7 @@ use crate::fs::file_table::FileTable;
 use crate::mm::MemorySpace;
 use crate::process::heap::UserHeap;
 use crate::process::status::ProcessStatus;
+
 pub const USER_STACK_SIZE: usize = 8192 * 1024; // 8MB
 
 static PROCESS_TABLE: Mutex<BTreeMap<Pid, Arc<Process>>> = Mutex::new(BTreeMap::new());
@@ -46,6 +51,10 @@ pub struct Process {
     task: Once<Arc<Task>>,
     /// File table
     file_table: Mutex<FileTable>,
+    
+    // ======================== Environment variables ===========================
+    /// Environment variables for this process
+    environ: Mutex<Vec<String>>,
 
     // ======================== Memory management ===============================
     memory_space: MemorySpace,
@@ -64,6 +73,14 @@ pub struct Process {
 impl Process {
     pub fn new(user_prog_bin: &[u8]) -> Arc<Self> {
         let (memory_space, user_context) = elf::create_user_space(user_prog_bin);
+        
+        let default_environ = vec![
+            "PATH=/usr/local/bin:/usr/bin:/bin".to_string(),
+            "USER=user".to_string(),
+            "HOME=/home/user".to_string(),
+            "SHELL=/bin/sh".to_string(),
+            "TERM=xterm".to_string(),
+        ];
 
         let process = Arc::new(Process {
             pid: alloc_pid(),
@@ -75,6 +92,7 @@ impl Process {
             children: Mutex::new(BTreeMap::new()),
             wait_children_queue: WaitQueue::new(),
             file_table: Mutex::new(FileTable::new_with_standard_io()),
+            environ: Mutex::new(default_environ),
         });
 
         let task = create_user_task(&process, Box::new(user_context));
@@ -94,6 +112,8 @@ impl Process {
             ctx
         };
 
+        let parent_environ = self.environ.lock().clone();
+
         let child_process = Arc::new(Process {
             pid: alloc_pid(),
             status: ProcessStatus::new(),
@@ -104,6 +124,7 @@ impl Process {
             children: Mutex::new(BTreeMap::new()),
             wait_children_queue: WaitQueue::new(),
             file_table: Mutex::new(self.file_table().duplicate()),
+            environ: Mutex::new(parent_environ),
         });
 
         let task = create_user_task(&child_process, Box::new(user_context));
@@ -204,6 +225,62 @@ impl Process {
 
     pub fn heap(&self) -> &UserHeap {
         &self.heap
+    }
+    
+    pub fn get_process(pid: Pid) -> Option<Arc<Process>> {
+        PROCESS_TABLE.lock().get(&pid).cloned()
+    }
+    pub fn all_processes() -> Vec<Arc<Process>> {
+        PROCESS_TABLE.lock().values().cloned().collect()
+    }
+    pub fn get_environ_string(&self) -> String {
+        let environ = self.environ.lock();
+        
+        let mut env_map = alloc::collections::BTreeMap::new();
+        
+        for entry in environ.iter() {
+            if let Some(equal_pos) = entry.find('=') {
+                let var_name = &entry[..equal_pos];
+                env_map.insert(var_name.to_string(), entry.clone());
+            }
+        }
+
+        let mut result = String::new();
+        for (_, value) in env_map.iter() {
+            result.push_str(value);
+            result.push('\0');
+        }
+        
+        result
+    }
+        
+    pub fn set_environ_variable(&self, key: &str, value: &str) {
+        let mut environ = self.environ.lock();
+        let env_entry = format!("{}={}", key, value);
+        
+        for i in 0..environ.len() {
+            if environ[i].starts_with(&format!("{}=", key)) {
+                environ[i] = env_entry;
+                return;
+            }
+        }
+        
+        environ.push(env_entry);
+    }
+    
+    pub fn get_environ_variable(&self, key: &str) -> Option<String> {
+        let environ = self.environ.lock();
+        for entry in environ.iter() {
+            if entry.starts_with(&format!("{}=", key)) {
+                return Some(entry.splitn(2, '=').nth(1).unwrap().to_string());
+            }
+        }
+        None
+    }
+    
+    pub fn unset_environ_variable(&self, key: &str) {
+        let mut environ = self.environ.lock();
+        environ.retain(|entry| !entry.starts_with(&format!("{}=", key)));
     }
 
     fn try_wait(&self, pid: Option<Pid>) -> Result<(Pid, u32)> {
