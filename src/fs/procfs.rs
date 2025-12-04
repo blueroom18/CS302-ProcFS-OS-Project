@@ -528,6 +528,7 @@ impl Inode for ProcSelfDirectoryInode {
 
 pub struct ProcDynamicDirectoryInode {
     static_entries: BTreeMap<&'static str, Arc<dyn Inode>>,
+    pid_entries: Mutex<BTreeMap<usize, Arc<dyn Inode>>>,
     metadata: InodeMeta,
     not_found: Arc<dyn Inode>,
     inode_id: u64,
@@ -541,6 +542,7 @@ impl ProcDynamicDirectoryInode {
         }
         ProcDynamicDirectoryInode {
             static_entries: map,
+            pid_entries: Mutex::new(BTreeMap::new()),
             metadata: InodeMeta {
                 size: 0,
                 atime: Duration::new(0, 0),
@@ -552,18 +554,33 @@ impl ProcDynamicDirectoryInode {
         }
     }
 
+    fn get_or_create_pid_inode(&self, pid: usize) -> Option<Arc<dyn Inode>> {
+        let mut cache = self.pid_entries.lock();
+        if let Some(inode) = cache.get(&pid) {
+            if Process::get_process(pid).is_some() {
+                return Some(inode.clone());
+            }
+            cache.remove(&pid);
+            return None;
+        }
+
+        if Process::get_process(pid).is_none() {
+            return None;
+        }
+
+        let inode: Arc<dyn Inode> = Arc::new(ProcPidDirectoryInode::new(pid, self.not_found.clone()));
+        cache.insert(pid, inode.clone());
+        Some(inode)
+    }
+
     fn select_child(&self, name: &str) -> Arc<dyn Inode> {
         if let Some(inode) = self.static_entries.get(name) {
             return inode.clone();
         }
         match name.parse::<usize>() {
-            Ok(pid) => {
-                if Process::get_process(pid).is_some() {
-                    Arc::new(ProcPidDirectoryInode::new(pid, self.not_found.clone()))
-                } else {
-                    self.not_found.clone()
-                }
-            }
+            Ok(pid) => self
+                .get_or_create_pid_inode(pid)
+                .unwrap_or_else(|| self.not_found.clone()),
             Err(_) => self.not_found.clone(),
         }
     }
@@ -576,7 +593,20 @@ impl ProcDynamicDirectoryInode {
                 dir_entry_type_from_inode(inode),
             ));
         }
-        for process in Process::all_processes() {
+        let processes = Process::all_processes();
+        {
+            let mut cache = self.pid_entries.lock();
+            cache.retain(|pid, _| Process::get_process(*pid).is_some());
+            for process in &processes {
+                let pid = process.pid();
+                if !cache.contains_key(&pid) {
+                    let inode: Arc<dyn Inode> =
+                        Arc::new(ProcPidDirectoryInode::new(pid, self.not_found.clone()));
+                    cache.insert(pid, inode);
+                }
+            }
+        }
+        for process in processes {
             entries.push(ProcDirEntry::new(
                 format!("{}", process.pid()),
                 DirEntryType::Directory,
