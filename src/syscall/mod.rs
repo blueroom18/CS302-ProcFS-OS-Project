@@ -7,6 +7,7 @@ mod open;
 mod pipe;
 mod prlimit;
 mod read;
+mod stat;
 mod time;
 mod uname;
 mod wait4;
@@ -27,6 +28,7 @@ use crate::syscall::exit::sys_exit;
 use crate::syscall::pipe::sys_pipe2;
 use crate::syscall::prlimit::sys_prlimit64;
 use crate::syscall::read::sys_read;
+use crate::syscall::stat::sys_newfstatat;
 use crate::syscall::time::sys_clock_gettime;
 use crate::syscall::uname::sys_uname;
 use crate::syscall::wait4::sys_wait4;
@@ -51,6 +53,7 @@ pub fn handle_syscall(user_context: &mut UserContext, current_process: &Arc<Proc
     const SYS_NEWUNAME: usize = 160;
     const SYS_GETPID: usize = 172;
     const SYS_GETPPID: usize = 173;
+    const SYS_NEWFSTATAT: usize = 79;
     const SYS_BRK: usize = 214;
     const SYS_CLONE: usize = 220;
     const SYS_EXECVE: usize = 221;
@@ -132,6 +135,13 @@ pub fn handle_syscall(user_context: &mut UserContext, current_process: &Arc<Proc
         SYS_GETDENTS64 => {
             getdents64::sys_getdents64(args[0] as _, args[1] as _, args[2] as _, current_process)
         }
+        SYS_NEWFSTATAT => sys_newfstatat(
+            args[0] as _,
+            args[1] as _,
+            args[2] as _,
+            args[3] as _,
+            current_process,
+        ),
         SYS_EXIT | SYS_EXIT_GROUP => sys_exit(args[0] as _, current_process),
         SYS_OPENAT => open::sys_openat(
             args[0] as _,

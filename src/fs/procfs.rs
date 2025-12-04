@@ -1,4 +1,3 @@
-use core::{any::Any, cmp::min, time::Duration};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -7,7 +6,8 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use alloc::boxed::Box;
+use core::sync::atomic::{AtomicU64, Ordering};
+use core::{any::Any, cmp::min, time::Duration};
 use osdk_frame_allocator::load_total_free_size;
 use ostd::{
     boot::{boot_info, memory_region::MemoryRegionType},
@@ -17,8 +17,35 @@ use spin::{Mutex, Once};
 
 use crate::error::{Errno, Error, Result};
 use crate::fs::{FileLike, FileSystem, Inode, InodeMeta};
-use crate::process::current_process;
 use crate::process::Process;
+use crate::process::current_process;
+
+const PROC_DEFAULT_UID: u32 = 0;
+const PROC_DEFAULT_GID: u32 = 0;
+const PROC_BLOCK_SIZE: u32 = 512;
+const S_IFDIR: u32 = 0o040000;
+const S_IFREG: u32 = 0o100000;
+
+static NEXT_PROC_INODE: AtomicU64 = AtomicU64::new(1);
+
+fn alloc_proc_inode() -> u64 {
+    NEXT_PROC_INODE.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProcMetadata {
+    pub inode: u64,
+    pub mode: u32,
+    pub nlink: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub size: u64,
+    pub block_size: u32,
+    pub blocks: u64,
+    pub atime: u64,
+    pub mtime: u64,
+    pub ctime: u64,
+}
 
 pub struct ProcFS {
     root: Arc<ProcDynamicDirectoryInode>,
@@ -37,7 +64,10 @@ impl ProcFS {
             ("self", self_dir.clone()),
         ];
 
-        let root = Arc::new(ProcDynamicDirectoryInode::new(static_entries, not_found.clone()));
+        let root = Arc::new(ProcDynamicDirectoryInode::new(
+            static_entries,
+            not_found.clone(),
+        ));
         ProcFS { root }
     }
 }
@@ -53,6 +83,7 @@ impl FileSystem for ProcFS {
 
 struct ProcMeminfoInode {
     metadata: InodeMeta,
+    inode_id: u64,
 }
 
 impl ProcMeminfoInode {
@@ -64,6 +95,7 @@ impl ProcMeminfoInode {
                 mtime: Duration::new(0, 0),
                 ctime: Duration::new(0, 0),
             },
+            inode_id: alloc_proc_inode(),
         }
     }
 
@@ -74,6 +106,23 @@ impl ProcMeminfoInode {
             "MemTotal:      {:>8} kB\nMemAvailable: {:>8} kB\n",
             total_kb, available_kb
         )
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        let size = Self::snapshot().len() as u64;
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFREG | 0o444,
+            nlink: 1,
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
     }
 }
 
@@ -109,6 +158,7 @@ impl Inode for ProcMeminfoInode {
 
 struct ProcVersionInode {
     metadata: InodeMeta,
+    inode_id: u64,
 }
 
 impl ProcVersionInode {
@@ -120,6 +170,7 @@ impl ProcVersionInode {
                 mtime: Duration::new(0, 0),
                 ctime: Duration::new(0, 0),
             },
+            inode_id: alloc_proc_inode(),
         }
     }
 
@@ -147,6 +198,22 @@ impl ProcVersionInode {
             build_tag = build_tag,
             build_time = build_time,
         )
+    }
+    fn build_metadata(&self) -> ProcMetadata {
+        let size = Self::snapshot().len() as u64;
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFREG | 0o444,
+            nlink: 1,
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
     }
 }
 
@@ -183,6 +250,7 @@ impl Inode for ProcVersionInode {
 pub struct ProcEnvironInode {
     pid: Option<usize>,
     metadata: InodeMeta,
+    inode_id: u64,
 }
 
 impl ProcEnvironInode {
@@ -195,6 +263,7 @@ impl ProcEnvironInode {
                 mtime: Duration::new(0, 0),
                 ctime: Duration::new(0, 0),
             },
+            inode_id: alloc_proc_inode(),
         }
     }
 
@@ -208,6 +277,23 @@ impl ProcEnvironInode {
         } else {
             let process = current_process();
             Ok(process.get_environ_string())
+        }
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        let size = self.size() as u64;
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFREG | 0o444,
+            nlink: 1,
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
         }
     }
 }
@@ -252,6 +338,7 @@ pub struct ProcPidDirectoryInode {
     entries: BTreeMap<&'static str, Arc<dyn Inode>>,
     metadata: InodeMeta,
     not_found: Arc<dyn Inode>,
+    inode_id: u64,
 }
 
 impl ProcPidDirectoryInode {
@@ -269,6 +356,7 @@ impl ProcPidDirectoryInode {
                 ctime: Duration::new(0, 0),
             },
             not_found,
+            inode_id: alloc_proc_inode(),
         }
     }
 
@@ -277,6 +365,33 @@ impl ProcPidDirectoryInode {
             .get(name)
             .cloned()
             .unwrap_or_else(|| self.not_found.clone())
+    }
+
+    fn list_entries(&self) -> Vec<ProcDirEntry> {
+        self.entries
+            .iter()
+            .map(|(&name, inode)| {
+                ProcDirEntry::new(name, dir_entry_type_from_inode(inode))
+            })
+            .collect()
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        let entry_count = self.entries.len() as u32;
+        let size = (entry_count as usize * core::mem::size_of::<ProcDirEntry>()) as u64;
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFDIR | 0o555,
+            nlink: (2 + entry_count).max(2),
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
     }
 }
 
@@ -314,6 +429,7 @@ pub struct ProcSelfDirectoryInode {
     entries: BTreeMap<&'static str, Arc<dyn Inode>>,
     metadata: InodeMeta,
     not_found: Arc<dyn Inode>,
+    inode_id: u64,
 }
 
 impl ProcSelfDirectoryInode {
@@ -330,12 +446,41 @@ impl ProcSelfDirectoryInode {
                 ctime: Duration::new(0, 0),
             },
             not_found,
+            inode_id: alloc_proc_inode(),
         }
     }
     fn select_child(&self, name: &str) -> Arc<dyn Inode> {
-        self.entries.get(name)
+        self.entries
+            .get(name)
             .cloned()
             .unwrap_or_else(|| self.not_found.clone())
+    }
+
+    fn list_entries(&self) -> Vec<ProcDirEntry> {
+        self.entries
+            .iter()
+            .map(|(&name, inode)| {
+                ProcDirEntry::new(name, dir_entry_type_from_inode(inode))
+            })
+            .collect()
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        let entry_count = self.entries.len() as u32;
+        let size = (entry_count as usize * core::mem::size_of::<ProcDirEntry>()) as u64;
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFDIR | 0o555,
+            nlink: (2 + entry_count).max(2),
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
     }
 }
 
@@ -385,6 +530,7 @@ pub struct ProcDynamicDirectoryInode {
     static_entries: BTreeMap<&'static str, Arc<dyn Inode>>,
     metadata: InodeMeta,
     not_found: Arc<dyn Inode>,
+    inode_id: u64,
 }
 
 impl ProcDynamicDirectoryInode {
@@ -402,6 +548,7 @@ impl ProcDynamicDirectoryInode {
                 ctime: Duration::new(0, 0),
             },
             not_found,
+            inode_id: alloc_proc_inode(),
         }
     }
 
@@ -417,28 +564,43 @@ impl ProcDynamicDirectoryInode {
                     self.not_found.clone()
                 }
             }
-            Err(_) => {
-                self.not_found.clone()
-            }
+            Err(_) => self.not_found.clone(),
         }
     }
 
-    fn get_all_entries(&self) -> Vec<(&str, DirEntryType)> {
+    fn list_entries(&self) -> Vec<ProcDirEntry> {
         let mut entries = Vec::new();
-        for &name in self.static_entries.keys() {
-            let entry_type = if name == "self" {
-                DirEntryType::Directory
-            } else {
-                DirEntryType::Regular
-            };
-            entries.push((name, entry_type));
+        for (&name, inode) in self.static_entries.iter() {
+            entries.push(ProcDirEntry::new(
+                name,
+                dir_entry_type_from_inode(inode),
+            ));
         }
         for process in Process::all_processes() {
-            let pid_str = format!("{}", process.pid());
-            let pid_static = Box::leak(pid_str.into_boxed_str());
-            entries.push((pid_static, DirEntryType::Directory));
+            entries.push(ProcDirEntry::new(
+                format!("{}", process.pid()),
+                DirEntryType::Directory,
+            ));
         }
         entries
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        let entry_count = self.list_entries().len() as u32;
+        let size = (entry_count as usize * core::mem::size_of::<ProcDirEntry>()) as u64;
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFDIR | 0o555,
+            nlink: (2 + entry_count).max(2),
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
     }
 }
 
@@ -490,6 +652,7 @@ impl Inode for ProcDynamicDirectoryInode {
 struct ProcErrorInode {
     errno: Errno,
     metadata: InodeMeta,
+    inode_id: u64,
 }
 
 impl ProcErrorInode {
@@ -502,6 +665,23 @@ impl ProcErrorInode {
                 mtime: Duration::new(0, 0),
                 ctime: Duration::new(0, 0),
             },
+            inode_id: alloc_proc_inode(),
+        }
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFREG | 0o000,
+            nlink: 1,
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size: 0,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: 0,
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
         }
     }
 }
@@ -553,14 +733,13 @@ fn arch_tag() -> &'static str {
 #[allow(dead_code)]
 fn visit_all_subnodes(inode: &Arc<dyn Inode>) -> Vec<ProcDirEntry> {
     if let Some(dynamic_dir) = inode.as_any().downcast_ref::<ProcDynamicDirectoryInode>() {
-        let mut entries = Vec::new();
-        for (name, entry_type) in dynamic_dir.get_all_entries() {
-            entries.push(ProcDirEntry {
-                name: name.to_string(),
-                entry_type,
-            });
-        }
-        return entries;
+        return dynamic_dir.list_entries();
+    }
+    if let Some(pid_dir) = inode.as_any().downcast_ref::<ProcPidDirectoryInode>() {
+        return pid_dir.list_entries();
+    }
+    if let Some(self_dir) = inode.as_any().downcast_ref::<ProcSelfDirectoryInode>() {
+        return self_dir.list_entries();
     }
     Vec::new()
 }
@@ -569,6 +748,15 @@ fn visit_all_subnodes(inode: &Arc<dyn Inode>) -> Vec<ProcDirEntry> {
 struct ProcDirEntry {
     name: String,
     entry_type: DirEntryType,
+}
+
+impl ProcDirEntry {
+    fn new(name: impl Into<String>, entry_type: DirEntryType) -> Self {
+        ProcDirEntry {
+            name: name.into(),
+            entry_type,
+        }
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -590,8 +778,39 @@ fn align_up(value: usize, align: usize) -> usize {
     (value + (align - 1)) & !(align - 1)
 }
 
+fn dir_entry_type_from_inode(inode: &Arc<dyn Inode>) -> DirEntryType {
+    if inode
+        .as_any()
+        .downcast_ref::<ProcDynamicDirectoryInode>()
+        .is_some()
+        || inode
+            .as_any()
+            .downcast_ref::<ProcPidDirectoryInode>()
+            .is_some()
+        || inode
+            .as_any()
+            .downcast_ref::<ProcSelfDirectoryInode>()
+            .is_some()
+    {
+        DirEntryType::Directory
+    } else {
+        DirEntryType::Regular
+    }
+}
+
+fn calc_blocks(size: u64, block_size: u32) -> u64 {
+    if block_size == 0 {
+        return 0;
+    }
+    if size == 0 {
+        0
+    } else {
+        (size + (block_size as u64 - 1)) / block_size as u64
+    }
+}
+
 pub struct ProcDirHandle {
-    _inode: Arc<dyn Inode>,
+    inode: Arc<dyn Inode>,
     entries: Vec<ProcDirEntry>,
     cursor: Mutex<usize>,
 }
@@ -615,10 +834,14 @@ impl ProcDirHandle {
         }
         let entries = visit_all_subnodes(&inode);
         Some(Arc::new(ProcDirHandle {
-            _inode: inode,
+            inode,
             entries,
             cursor: Mutex::new(0),
         }))
+    }
+
+    pub fn inode(&self) -> Arc<dyn Inode> {
+        self.inode.clone()
     }
 
     pub fn write_dirents(&self, mut writer: VmWriter) -> Result<usize> {
@@ -664,6 +887,31 @@ impl FileLike for ProcDirHandle {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+pub fn procfs_metadata_from_inode(inode: &Arc<dyn Inode>) -> Option<ProcMetadata> {
+    if let Some(dir) = inode.as_any().downcast_ref::<ProcDynamicDirectoryInode>() {
+        return Some(dir.build_metadata());
+    }
+    if let Some(dir) = inode.as_any().downcast_ref::<ProcPidDirectoryInode>() {
+        return Some(dir.build_metadata());
+    }
+    if let Some(dir) = inode.as_any().downcast_ref::<ProcSelfDirectoryInode>() {
+        return Some(dir.build_metadata());
+    }
+    if let Some(file) = inode.as_any().downcast_ref::<ProcMeminfoInode>() {
+        return Some(file.build_metadata());
+    }
+    if let Some(file) = inode.as_any().downcast_ref::<ProcVersionInode>() {
+        return Some(file.build_metadata());
+    }
+    if let Some(file) = inode.as_any().downcast_ref::<ProcEnvironInode>() {
+        return Some(file.build_metadata());
+    }
+    if let Some(err) = inode.as_any().downcast_ref::<ProcErrorInode>() {
+        return Some(err.build_metadata());
+    }
+    None
 }
 
 fn normalize_single_component(input: &str) -> Option<&str> {

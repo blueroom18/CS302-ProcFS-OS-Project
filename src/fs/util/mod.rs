@@ -17,6 +17,10 @@ impl FileInode {
             offset: AtomicUsize::new(0),
         }
     }
+
+    pub fn inode(&self) -> Arc<dyn Inode> {
+        self.inode.clone()
+    }
 }
 
 impl FileLike for FileInode {

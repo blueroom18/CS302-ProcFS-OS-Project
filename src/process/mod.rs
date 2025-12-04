@@ -6,11 +6,11 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use alloc::boxed::Box;
 use alloc::collections::btree_map::BTreeMap;
-use alloc::string::{String,ToString};
-use alloc::sync::{Arc, Weak};
-use alloc::vec::Vec;
 use alloc::format;
- use alloc::vec;
+use alloc::string::{String, ToString};
+use alloc::sync::{Arc, Weak};
+use alloc::vec;
+use alloc::vec::Vec;
 use log::{debug, info};
 use ostd::arch::cpu::context::UserContext;
 use ostd::arch::qemu::{QemuExitCode, exit_qemu};
@@ -51,7 +51,7 @@ pub struct Process {
     task: Once<Arc<Task>>,
     /// File table
     file_table: Mutex<FileTable>,
-    
+
     // ======================== Environment variables ===========================
     /// Environment variables for this process
     environ: Mutex<Vec<String>>,
@@ -73,7 +73,7 @@ pub struct Process {
 impl Process {
     pub fn new(user_prog_bin: &[u8]) -> Arc<Self> {
         let (memory_space, user_context) = elf::create_user_space(user_prog_bin);
-        
+
         let default_environ = vec![
             "PATH=/usr/local/bin:/usr/bin:/bin".to_string(),
             "USER=user".to_string(),
@@ -226,7 +226,7 @@ impl Process {
     pub fn heap(&self) -> &UserHeap {
         &self.heap
     }
-    
+
     pub fn get_process(pid: Pid) -> Option<Arc<Process>> {
         PROCESS_TABLE.lock().get(&pid).cloned()
     }
@@ -235,9 +235,9 @@ impl Process {
     }
     pub fn get_environ_string(&self) -> String {
         let environ = self.environ.lock();
-        
+
         let mut env_map = alloc::collections::BTreeMap::new();
-        
+
         for entry in environ.iter() {
             if let Some(equal_pos) = entry.find('=') {
                 let var_name = &entry[..equal_pos];
@@ -250,24 +250,24 @@ impl Process {
             result.push_str(value);
             result.push('\0');
         }
-        
+
         result
     }
-        
+
     pub fn set_environ_variable(&self, key: &str, value: &str) {
         let mut environ = self.environ.lock();
         let env_entry = format!("{}={}", key, value);
-        
+
         for i in 0..environ.len() {
             if environ[i].starts_with(&format!("{}=", key)) {
                 environ[i] = env_entry;
                 return;
             }
         }
-        
+
         environ.push(env_entry);
     }
-    
+
     pub fn get_environ_variable(&self, key: &str) -> Option<String> {
         let environ = self.environ.lock();
         for entry in environ.iter() {
@@ -277,7 +277,7 @@ impl Process {
         }
         None
     }
-    
+
     pub fn unset_environ_variable(&self, key: &str) {
         let mut environ = self.environ.lock();
         environ.retain(|entry| !entry.starts_with(&format!("{}=", key)));

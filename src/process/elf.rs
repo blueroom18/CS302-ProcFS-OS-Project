@@ -11,6 +11,10 @@ use crate::{
     process::USER_STACK_SIZE,
 };
 
+const USER_STACK_TOP: usize = 0x40_0000_0000 - 10 * PAGE_SIZE;
+const USER_STACK_ENTRY_RESERVE: usize = 32;
+const USER_STACK_HEADROOM: usize = 4 * PAGE_SIZE;
+
 pub fn load_user_space(program: &[u8], memory_space: &MemorySpace) -> UserContext {
     let mut user_context = UserContext::default();
     parse_elf(program, &memory_space, &mut user_context);
@@ -77,14 +81,15 @@ fn parse_elf(input: &[u8], memory_space: &MemorySpace, user_cpu_state: &mut User
         }
     }
 
-    // Second, init the user stack with addr: 0x40_0000_0000 - 10 * PAGE_SIZE.
-    let stack_low = 0x40_0000_0000 - 10 * PAGE_SIZE - USER_STACK_SIZE;
+    // Second, init the user stack with addr: USER_STACK_TOP - USER_STACK_SIZE.
+    let stack_low = USER_STACK_TOP - USER_STACK_SIZE;
     memory_space.map(VmMapping::new(
         stack_low,
         USER_STACK_SIZE / PAGE_SIZE,
         PageFlags::RW,
     ));
-    user_cpu_state.set_stack_pointer(0x40_0000_0000 - 10 * PAGE_SIZE - 32);
+    let initial_sp = USER_STACK_TOP - USER_STACK_HEADROOM - USER_STACK_ENTRY_RESERVE;
+    user_cpu_state.set_stack_pointer(initial_sp.align_down(16));
     user_cpu_state.set_instruction_pointer(header.pt2.entry_point() as usize);
 
     // Third, map the 0 address
