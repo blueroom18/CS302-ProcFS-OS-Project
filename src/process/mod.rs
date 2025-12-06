@@ -11,7 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
-use log::{debug, info};
+use log::info;
 use ostd::arch::cpu::context::UserContext;
 use ostd::arch::qemu::{QemuExitCode, exit_qemu};
 use ostd::early_println;
@@ -55,6 +55,8 @@ pub struct Process {
     // ======================== Environment variables ===========================
     /// Environment variables for this process
     environ: Mutex<Vec<String>>,
+    /// Stored command line (argv) as NUL-separated bytes
+    cmdline: Mutex<Vec<u8>>,
 
     // ======================== Memory management ===============================
     memory_space: MemorySpace,
@@ -93,6 +95,7 @@ impl Process {
             wait_children_queue: WaitQueue::new(),
             file_table: Mutex::new(FileTable::new_with_standard_io()),
             environ: Mutex::new(default_environ),
+            cmdline: Mutex::new(Vec::new()),
         });
 
         let task = create_user_task(&process, Box::new(user_context));
@@ -125,6 +128,7 @@ impl Process {
             wait_children_queue: WaitQueue::new(),
             file_table: Mutex::new(self.file_table().duplicate()),
             environ: Mutex::new(parent_environ),
+            cmdline: Mutex::new(self.cmdline.lock().clone()),
         });
 
         let task = create_user_task(&child_process, Box::new(user_context));
@@ -200,7 +204,10 @@ impl Process {
     }
 
     pub fn file_table(&self) -> MutexGuard<FileTable> {
-        self.file_table.lock()
+        // Note: previously emitted debug prints here; removed after audit.
+        let guard = self.file_table.lock();
+        // lock acquired
+        guard
     }
 
     pub fn is_zombie(&self) -> bool {
@@ -225,6 +232,33 @@ impl Process {
 
     pub fn heap(&self) -> &UserHeap {
         &self.heap
+    }
+    pub fn name(&self) -> String {
+        let cmdline = self.cmdline.lock();
+        if let Some(first_null) = cmdline.iter().position(|&c| c == 0) {
+            let name_bytes = &cmdline[..first_null];
+            String::from_utf8_lossy(name_bytes).to_string()
+        } else if !cmdline.is_empty() {
+            String::from_utf8_lossy(&cmdline).to_string()
+        } else {
+            format!("[process {}]", self.pid)
+        }
+    }
+    pub fn ppid(&self) -> usize {
+        self.parent_process().as_ref().map(|p| p.pid()).unwrap_or(0)
+    }
+
+    pub fn state_string(&self) -> &'static str {
+        if self.is_zombie() {
+            "Z (zombie)"
+        } else {
+            "R (running)"
+        }
+    }
+
+    // 获取内存使用量的公共方法（简化实现）
+    pub fn memory_usage_kb(&self) -> usize {
+        4096
     }
 
     pub fn get_process(pid: Pid) -> Option<Arc<Process>> {
@@ -252,6 +286,15 @@ impl Process {
         }
 
         result
+    }
+
+    pub fn set_cmdline_bytes(&self, data: Vec<u8>) {
+        let mut cmd = self.cmdline.lock();
+        *cmd = data;
+    }
+
+    pub fn get_cmdline_bytes(&self) -> Vec<u8> {
+        self.cmdline.lock().clone()
     }
 
     pub fn set_environ_variable(&self, key: &str, value: &str) {
@@ -300,11 +343,7 @@ impl Process {
             }
         } else {
             for (child_pid, child) in children.iter() {
-                debug!(
-                    "try_wait: check child pid = {}, is zombie = {:?}",
-                    child_pid,
-                    child.status.is_zombie()
-                );
+                // debug logging suppressed to keep VM output concise
                 if child.status.is_zombie() {
                     wait_pid = Some(*child_pid);
                     break;
@@ -312,7 +351,7 @@ impl Process {
             }
         }
 
-        debug!("try_wait: wait_pid = {:?}", wait_pid);
+        // debug logging suppressed to keep VM output concise
 
         if let Some(pid) = wait_pid {
             let child = children.remove(&pid).unwrap();

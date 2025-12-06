@@ -95,10 +95,13 @@ fn inode_from_directory_fd(dirfd: i32, current_process: &Arc<Process>) -> Result
     }
 
     let maybe_inode = {
-        let file_table = current_process.file_table();
-        let entry = file_table.get(dirfd).ok_or(Error::new(Errno::EBADF))?;
-        let file = entry.file();
-        file.as_any()
+        let file_arc = {
+            let file_table = current_process.file_table();
+            let entry = file_table.get(dirfd).ok_or(Error::new(Errno::EBADF))?;
+            entry.file().clone()
+        };
+        file_arc
+            .as_any()
             .downcast_ref::<ProcDirHandle>()
             .map(|handle| handle.inode())
     };
@@ -115,12 +118,14 @@ fn inode_from_any_fd(dirfd: i32, current_process: &Arc<Process>) -> Result<Arc<d
     }
 
     let maybe_inode = {
-        let file_table = current_process.file_table();
-        let entry = file_table.get(dirfd).ok_or(Error::new(Errno::EBADF))?;
-        let file = entry.file();
-        if let Some(dir_handle) = file.as_any().downcast_ref::<ProcDirHandle>() {
+        let file_arc = {
+            let file_table = current_process.file_table();
+            let entry = file_table.get(dirfd).ok_or(Error::new(Errno::EBADF))?;
+            entry.file().clone()
+        };
+        if let Some(dir_handle) = file_arc.as_any().downcast_ref::<ProcDirHandle>() {
             Some(dir_handle.inode())
-        } else if let Some(file_inode) = file.as_any().downcast_ref::<FileInode>() {
+        } else if let Some(file_inode) = file_arc.as_any().downcast_ref::<FileInode>() {
             Some(file_inode.inode())
         } else {
             None

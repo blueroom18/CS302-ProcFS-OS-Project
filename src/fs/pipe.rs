@@ -2,6 +2,7 @@ use crate::error::{Errno, Error, Result};
 use crate::fs::FileLike;
 use alloc::sync::Arc;
 use core::any::Any;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use ostd::mm::{FrameAllocOptions, PAGE_SIZE, Segment, VmIo, VmReader, VmWriter};
 use spin::Mutex;
 
@@ -14,6 +15,7 @@ pub struct PipeWriter {
 }
 
 pub struct Pipe {
+    id: usize,
     buffer: Segment<()>,
     inner: Mutex<Inner>,
 }
@@ -31,7 +33,11 @@ impl Pipe {
             .alloc_segment(DEFAULT_PIPE_BUF_SIZE / PAGE_SIZE)
             .unwrap();
 
+        static NEXT_PIPE_ID: AtomicUsize = AtomicUsize::new(1);
+        let id = NEXT_PIPE_ID.fetch_add(1, Ordering::Relaxed);
+
         let pipe = Arc::new(Self {
+            id,
             buffer,
             inner: Mutex::new(Inner {
                 pos: 0,
@@ -43,6 +49,12 @@ impl Pipe {
         let writer = Arc::new(PipeWriter { pipe });
 
         (reader, writer)
+    }
+}
+
+impl Pipe {
+    pub fn id(&self) -> usize {
+        self.id
     }
 }
 
@@ -93,6 +105,12 @@ impl FileLike for PipeWriter {
     }
 }
 
+impl PipeWriter {
+    pub fn pipe_id(&self) -> usize {
+        self.pipe.id()
+    }
+}
+
 impl FileLike for PipeReader {
     fn read(&self, mut writer: VmWriter) -> Result<usize> {
         let mut total_read = 0;
@@ -140,5 +158,11 @@ impl FileLike for PipeReader {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl PipeReader {
+    pub fn pipe_id(&self) -> usize {
+        self.pipe.id()
     }
 }

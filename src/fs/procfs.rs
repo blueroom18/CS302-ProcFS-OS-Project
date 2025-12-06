@@ -333,6 +333,91 @@ impl Inode for ProcEnvironInode {
     }
 }
 
+pub struct ProcCmdlineInode {
+    pid: Option<usize>,
+    metadata: InodeMeta,
+    inode_id: u64,
+}
+
+impl ProcCmdlineInode {
+    pub fn new(pid: Option<usize>) -> Self {
+        ProcCmdlineInode {
+            pid,
+            metadata: InodeMeta {
+                size: 0,
+                atime: Duration::new(0, 0),
+                mtime: Duration::new(0, 0),
+                ctime: Duration::new(0, 0),
+            },
+            inode_id: alloc_proc_inode(),
+        }
+    }
+
+    fn get_cmdline_bytes(&self) -> Result<Vec<u8>> {
+        if let Some(pid) = self.pid {
+            if let Some(process) = Process::get_process(pid) {
+                Ok(process.get_cmdline_bytes())
+            } else {
+                Err(Error::new(Errno::ESRCH))
+            }
+        } else {
+            let process = current_process();
+            Ok(process.get_cmdline_bytes())
+        }
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        let size = self.size() as u64;
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFREG | 0o444,
+            nlink: 1,
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
+    }
+}
+
+impl Inode for ProcCmdlineInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn open(self: Arc<Self>, _name: String) -> Arc<dyn Inode> {
+        self
+    }
+    fn read_at(&self, offset: usize, mut writer: VmWriter) -> Result<usize> {
+        let bytes = self.get_cmdline_bytes()?;
+        if offset >= bytes.len() {
+            return Ok(0);
+        }
+        let read_len = min(bytes.len() - offset, writer.avail());
+        let start = offset;
+        let end = offset + read_len;
+        writer
+            .write_fallible(&mut VmReader::from(&bytes[start..end]))
+            .map_err(|_| Error::new(Errno::EFAULT))?;
+        Ok(read_len)
+    }
+    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
+        Err(Error::new(Errno::EROFS))
+    }
+    fn metadata(&self) -> &InodeMeta {
+        &self.metadata
+    }
+    fn size(&self) -> usize {
+        match self.get_cmdline_bytes() {
+            Ok(b) => b.len(),
+            Err(_) => 0,
+        }
+    }
+}
+
 pub struct ProcPidDirectoryInode {
     pid: usize,
     entries: BTreeMap<&'static str, Arc<dyn Inode>>,
@@ -344,8 +429,15 @@ pub struct ProcPidDirectoryInode {
 impl ProcPidDirectoryInode {
     pub fn new(pid: usize, not_found: Arc<dyn Inode>) -> Self {
         let environ_file: Arc<dyn Inode> = Arc::new(ProcEnvironInode::new(Some(pid)));
+        let cmdline_file: Arc<dyn Inode> = Arc::new(ProcCmdlineInode::new(Some(pid)));
+        let status_file: Arc<dyn Inode> = Arc::new(ProcStatusInode::new(Some(pid)));
         let mut entries = BTreeMap::new();
         entries.insert("environ", environ_file);
+        entries.insert("cmdline", cmdline_file);
+        entries.insert("status", status_file);
+        let fd_dir: Arc<dyn Inode> =
+            Arc::new(ProcFdDirectoryInode::new(Some(pid), not_found.clone()));
+        entries.insert("fd", fd_dir);
         ProcPidDirectoryInode {
             pid,
             entries,
@@ -370,9 +462,7 @@ impl ProcPidDirectoryInode {
     fn list_entries(&self) -> Vec<ProcDirEntry> {
         self.entries
             .iter()
-            .map(|(&name, inode)| {
-                ProcDirEntry::new(name, dir_entry_type_from_inode(inode))
-            })
+            .map(|(&name, inode)| ProcDirEntry::new(name, dir_entry_type_from_inode(inode)))
             .collect()
     }
 
@@ -435,8 +525,14 @@ pub struct ProcSelfDirectoryInode {
 impl ProcSelfDirectoryInode {
     pub fn new(not_found: Arc<dyn Inode>) -> Self {
         let environ_file: Arc<dyn Inode> = Arc::new(ProcEnvironInode::new(None));
+        let cmdline_file: Arc<dyn Inode> = Arc::new(ProcCmdlineInode::new(None));
+        let status_file: Arc<dyn Inode> = Arc::new(ProcStatusInode::new(None));
         let mut entries = BTreeMap::new();
         entries.insert("environ", environ_file);
+        entries.insert("cmdline", cmdline_file);
+        entries.insert("status", status_file);
+        let fd_dir: Arc<dyn Inode> = Arc::new(ProcFdDirectoryInode::new(None, not_found.clone()));
+        entries.insert("fd", fd_dir);
         ProcSelfDirectoryInode {
             entries,
             metadata: InodeMeta {
@@ -459,9 +555,7 @@ impl ProcSelfDirectoryInode {
     fn list_entries(&self) -> Vec<ProcDirEntry> {
         self.entries
             .iter()
-            .map(|(&name, inode)| {
-                ProcDirEntry::new(name, dir_entry_type_from_inode(inode))
-            })
+            .map(|(&name, inode)| ProcDirEntry::new(name, dir_entry_type_from_inode(inode)))
             .collect()
     }
 
@@ -568,7 +662,8 @@ impl ProcDynamicDirectoryInode {
             return None;
         }
 
-        let inode: Arc<dyn Inode> = Arc::new(ProcPidDirectoryInode::new(pid, self.not_found.clone()));
+        let inode: Arc<dyn Inode> =
+            Arc::new(ProcPidDirectoryInode::new(pid, self.not_found.clone()));
         cache.insert(pid, inode.clone());
         Some(inode)
     }
@@ -588,10 +683,7 @@ impl ProcDynamicDirectoryInode {
     fn list_entries(&self) -> Vec<ProcDirEntry> {
         let mut entries = Vec::new();
         for (&name, inode) in self.static_entries.iter() {
-            entries.push(ProcDirEntry::new(
-                name,
-                dir_entry_type_from_inode(inode),
-            ));
+            entries.push(ProcDirEntry::new(name, dir_entry_type_from_inode(inode)));
         }
         let processes = Process::all_processes();
         {
@@ -676,6 +768,414 @@ impl Inode for ProcDynamicDirectoryInode {
     }
     fn size(&self) -> usize {
         0
+    }
+}
+
+pub struct ProcFdDirectoryInode {
+    pid: Option<usize>,
+    metadata: InodeMeta,
+    not_found: Arc<dyn Inode>,
+    inode_id: u64,
+}
+
+impl ProcFdDirectoryInode {
+    pub fn new(pid: Option<usize>, not_found: Arc<dyn Inode>) -> Self {
+        ProcFdDirectoryInode {
+            pid,
+            metadata: InodeMeta {
+                size: 0,
+                atime: Duration::new(0, 0),
+                mtime: Duration::new(0, 0),
+                ctime: Duration::new(0, 0),
+            },
+            not_found,
+            inode_id: alloc_proc_inode(),
+        }
+    }
+
+    fn select_child(&self, name: &str) -> Arc<dyn Inode> {
+        if let Ok(fd) = name.parse::<usize>() {
+            Arc::new(ProcFdLinkInode::new(self.pid, fd, self.not_found.clone()))
+        } else {
+            self.not_found.clone()
+        }
+    }
+
+    fn list_entries(&self) -> Vec<ProcDirEntry> {
+        let process_opt = if let Some(pid) = self.pid {
+            Process::get_process(pid)
+        } else {
+            Some(current_process())
+        };
+        let mut entries = Vec::new();
+        if let Some(process) = process_opt {
+            // Collect fds while holding the file_table lock, then release the lock
+            let fds: Vec<usize> = {
+                let table = process.file_table();
+                table
+                    .iter_fds()
+                    .into_iter()
+                    .map(|(fd, _)| fd as usize)
+                    .collect()
+            };
+            for fd in fds {
+                entries.push(ProcDirEntry::new(format!("{}", fd), DirEntryType::Regular));
+            }
+        }
+        entries
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        let entry_count = self.list_entries().len() as u32;
+        let size = (entry_count as usize * core::mem::size_of::<ProcDirEntry>()) as u64;
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFDIR | 0o555,
+            nlink: (2 + entry_count).max(2),
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
+    }
+}
+
+pub struct ProcFdLinkInode {
+    pid: Option<usize>,
+    fd: usize,
+    metadata: InodeMeta,
+    inode_id: u64,
+    errno_not_found: Arc<dyn Inode>,
+}
+
+impl ProcFdLinkInode {
+    pub fn new(pid: Option<usize>, fd: usize, not_found: Arc<dyn Inode>) -> Self {
+        ProcFdLinkInode {
+            pid,
+            fd,
+            metadata: InodeMeta {
+                size: 0,
+                atime: Duration::new(0, 0),
+                mtime: Duration::new(0, 0),
+                ctime: Duration::new(0, 0),
+            },
+            inode_id: alloc_proc_inode(),
+            errno_not_found: not_found,
+        }
+    }
+
+    fn build_metadata_with_size(&self, size: u64) -> ProcMetadata {
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFREG | 0o444,
+            nlink: 1,
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
+    }
+}
+
+impl Inode for ProcFdDirectoryInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn open(self: Arc<Self>, name: String) -> Arc<dyn Inode> {
+        if name.is_empty() {
+            return self;
+        }
+        let parts: Vec<&str> = name.split('/').collect();
+        if parts.is_empty() {
+            return self.err_not_found();
+        }
+        let first_component = parts[0];
+        let mut current = if first_component.is_empty() {
+            return self;
+        } else {
+            self.select_child(first_component)
+        };
+        for &component in &parts[1..] {
+            if component.is_empty() || component == "." {
+                continue;
+            }
+            if component == ".." {
+                return self.err_not_found();
+            }
+            current = current.clone().open(component.to_string());
+            if current.as_any().downcast_ref::<ProcErrorInode>().is_some() {
+                return current;
+            }
+        }
+        current
+    }
+    fn read_at(&self, _offset: usize, _writer: VmWriter) -> Result<usize> {
+        Err(Error::new(Errno::EISDIR))
+    }
+    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
+        Err(Error::new(Errno::EROFS))
+    }
+    fn metadata(&self) -> &InodeMeta {
+        &self.metadata
+    }
+    fn size(&self) -> usize {
+        0
+    }
+}
+
+impl ProcFdDirectoryInode {
+    fn err_not_found(&self) -> Arc<dyn Inode> {
+        self.not_found.clone()
+    }
+}
+
+impl Inode for ProcFdLinkInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn open(self: Arc<Self>, _name: String) -> Arc<dyn Inode> {
+        self
+    }
+    fn read_at(&self, offset: usize, mut writer: VmWriter) -> Result<usize> {
+        // Resolve process and fd
+        let process_opt = if let Some(pid) = self.pid {
+            Process::get_process(pid)
+        } else {
+            Some(current_process())
+        };
+        if process_opt.is_none() {
+            return Err(Error::new(Errno::ENOENT));
+        }
+        let process = process_opt.unwrap();
+        // Clone the file Arc while holding the file_table lock, then drop the lock
+        let file = {
+            let table = process.file_table();
+            let entry = table.get(self.fd as i32);
+            if entry.is_none() {
+                return Err(Error::new(Errno::ENOENT));
+            }
+            let file_arc = entry.unwrap().file().clone();
+            file_arc
+        };
+
+        let target = if file.as_any().downcast_ref::<crate::fs::Stdin>().is_some() {
+            "anon_inode:stdin".to_string()
+        } else if file.as_any().downcast_ref::<crate::fs::Stdout>().is_some() {
+            "anon_inode:stdout".to_string()
+        } else if file.as_any().downcast_ref::<crate::fs::Stderr>().is_some() {
+            "anon_inode:stderr".to_string()
+        } else if let Some(pipe_reader) = file.as_any().downcast_ref::<crate::fs::pipe::PipeReader>() {
+            format!("pipe:{}", pipe_reader.pipe_id())
+        } else if let Some(pipe_writer) = file.as_any().downcast_ref::<crate::fs::pipe::PipeWriter>() {
+            format!("pipe:{}", pipe_writer.pipe_id())
+        } else if let Some(file_inode) = file.as_any().downcast_ref::<crate::fs::util::FileInode>()
+        {
+            // Try to get metadata of underlying inode
+            let inode = file_inode.inode();
+            if let Some(meta) = procfs_metadata_from_inode(&inode) {
+                format!("inode:{}", meta.inode)
+            } else {
+                "file:unknown".to_string()
+            }
+        } else {
+            "unknown".to_string()
+        };
+
+        let bytes = target.as_bytes();
+        if offset >= bytes.len() {
+            return Ok(0);
+        }
+        let read_len = core::cmp::min(bytes.len() - offset, writer.avail());
+        let start = offset;
+        let end = offset + read_len;
+        let res = writer.write_fallible(&mut VmReader::from(&bytes[start..end]));
+        res.map_err(|_| Error::new(Errno::EFAULT))?;
+        Ok(read_len)
+    }
+    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
+        Err(Error::new(Errno::EROFS))
+    }
+    fn metadata(&self) -> &InodeMeta {
+        &self.metadata
+    }
+    fn size(&self) -> usize {
+        // compute current target size
+        let process_opt = if let Some(pid) = self.pid {
+            Process::get_process(pid)
+        } else {
+            Some(current_process())
+        };
+        if process_opt.is_none() {
+            return 0;
+        }
+        let process = process_opt.unwrap();
+        // Clone the file Arc while holding the file_table lock, then drop the lock
+        let file = {
+            let table = process.file_table();
+            let entry = table.get(self.fd as i32);
+            if entry.is_none() {
+                return 0;
+            }
+            let file_arc = entry.unwrap().file().clone();
+            file_arc
+        };
+        let target = if file.as_any().downcast_ref::<crate::fs::Stdin>().is_some() {
+            "anon_inode:stdin".to_string()
+        } else if file.as_any().downcast_ref::<crate::fs::Stdout>().is_some() {
+            "anon_inode:stdout".to_string()
+        } else if file.as_any().downcast_ref::<crate::fs::Stderr>().is_some() {
+            "anon_inode:stderr".to_string()
+        } else if let Some(pipe_reader) = file.as_any().downcast_ref::<crate::fs::pipe::PipeReader>() {
+            format!("pipe:{}", pipe_reader.pipe_id())
+        } else if let Some(pipe_writer) = file.as_any().downcast_ref::<crate::fs::pipe::PipeWriter>() {
+            format!("pipe:{}", pipe_writer.pipe_id())
+        } else if let Some(file_inode) = file.as_any().downcast_ref::<crate::fs::util::FileInode>()
+        {
+            let inode = file_inode.inode();
+            if let Some(meta) = procfs_metadata_from_inode(&inode) {
+                format!("inode:{}", meta.inode)
+            } else {
+                "file:unknown".to_string()
+            }
+        } else {
+            "unknown".to_string()
+        };
+        let len = target.len();
+        len
+    }
+}
+pub struct ProcStatusInode {
+    pid: Option<usize>,
+    metadata: InodeMeta,
+    inode_id: u64,
+}
+
+impl ProcStatusInode {
+    pub fn new(pid: Option<usize>) -> Self {
+        ProcStatusInode {
+            pid,
+            metadata: InodeMeta {
+                size: 0,
+                atime: Duration::new(0, 0),
+                mtime: Duration::new(0, 0),
+                ctime: Duration::new(0, 0),
+            },
+            inode_id: alloc_proc_inode(),
+        }
+    }
+
+    fn get_status_string(&self) -> Result<String> {
+        // 获取目标进程
+        let process = if let Some(pid) = self.pid {
+            Process::get_process(pid).ok_or_else(|| Error::new(Errno::ENOENT))?
+        } else {
+            current_process()
+        };
+
+        // 构建状态字符串，包含项目要求的字段：
+        // 1. 进程名称
+        // 2. 状态
+        // 3. PID
+        // 4. PPID
+        // 5. 程序占用的内存
+        let name = process.name();
+        let state = process.state_string();
+        let pid = process.pid();
+        let ppid = process.ppid();
+        let memory_kb = process.memory_usage_kb();
+
+        // 添加更多字段使输出更完整
+        let threads = 1; // 单线程实现
+        let tgid = pid; // 线程组ID（单线程实现中等于PID）
+        let ngid = 0; // NUMA组ID（简化）
+        let tracer_pid = 0; // 跟踪进程PID（简化）
+
+        // 构建状态字符串，格式类似Linux的/proc/[pid]/status
+        let status = format!(
+            "Name:\t{name}\n\
+             State:\t{state}\n\
+             Tgid:\t{tgid}\n\
+             Ngid:\t{ngid}\n\
+             Pid:\t{pid}\n\
+             PPid:\t{ppid}\n\
+             TracerPid:\t{tracer_pid}\n\
+             Threads:\t{threads}\n\
+             VmSize:\t{memory_kb} kB\n"
+        );
+
+        Ok(status)
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        let size = match self.get_status_string() {
+            Ok(s) => s.len() as u64,
+            Err(_) => 0,
+        };
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFREG | 0o444,
+            nlink: 1,
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
+    }
+}
+
+impl Inode for ProcStatusInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn open(self: Arc<Self>, _name: String) -> Arc<dyn Inode> {
+        self
+    }
+
+    fn read_at(&self, offset: usize, mut writer: VmWriter) -> Result<usize> {
+        let status_string = self.get_status_string()?;
+        let bytes = status_string.as_bytes();
+
+        if offset >= bytes.len() {
+            return Ok(0);
+        }
+
+        let read_len = core::cmp::min(bytes.len() - offset, writer.avail());
+        let start = offset;
+        let end = offset + read_len;
+
+        writer
+            .write_fallible(&mut VmReader::from(&bytes[start..end]))
+            .map_err(|_| Error::new(Errno::EFAULT))?;
+
+        Ok(read_len)
+    }
+
+    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
+        Err(Error::new(Errno::EROFS))
+    }
+
+    fn metadata(&self) -> &InodeMeta {
+        &self.metadata
+    }
+
+    fn size(&self) -> usize {
+        match self.get_status_string() {
+            Ok(s) => s.len(),
+            Err(_) => 0,
+        }
     }
 }
 
@@ -771,6 +1271,9 @@ fn visit_all_subnodes(inode: &Arc<dyn Inode>) -> Vec<ProcDirEntry> {
     if let Some(self_dir) = inode.as_any().downcast_ref::<ProcSelfDirectoryInode>() {
         return self_dir.list_entries();
     }
+    if let Some(fd_dir) = inode.as_any().downcast_ref::<ProcFdDirectoryInode>() {
+        return fd_dir.list_entries();
+    }
     Vec::new()
 }
 
@@ -821,6 +1324,10 @@ fn dir_entry_type_from_inode(inode: &Arc<dyn Inode>) -> DirEntryType {
             .as_any()
             .downcast_ref::<ProcSelfDirectoryInode>()
             .is_some()
+        || inode
+            .as_any()
+            .downcast_ref::<ProcFdDirectoryInode>()
+            .is_some()
     {
         DirEntryType::Directory
     } else {
@@ -847,18 +1354,29 @@ pub struct ProcDirHandle {
 
 impl ProcDirHandle {
     pub fn try_new(inode: Arc<dyn Inode>) -> Option<Arc<Self>> {
-        let is_directory = inode
-            .as_any()
-            .downcast_ref::<ProcDynamicDirectoryInode>()
-            .is_some()
-            || inode
+        // First, if procfs can provide metadata and it marks this inode as a directory,
+        // treat it as a directory. This makes directory detection robust across
+        // different Proc* inode types.
+        let is_directory = if let Some(meta) = procfs_metadata_from_inode(&inode) {
+            (meta.mode & S_IFDIR) != 0
+        } else {
+            inode
                 .as_any()
-                .downcast_ref::<ProcPidDirectoryInode>()
+                .downcast_ref::<ProcDynamicDirectoryInode>()
                 .is_some()
-            || inode
-                .as_any()
-                .downcast_ref::<ProcSelfDirectoryInode>()
-                .is_some();
+                || inode
+                    .as_any()
+                    .downcast_ref::<ProcPidDirectoryInode>()
+                    .is_some()
+                || inode
+                    .as_any()
+                    .downcast_ref::<ProcSelfDirectoryInode>()
+                    .is_some()
+                || inode
+                    .as_any()
+                    .downcast_ref::<ProcFdDirectoryInode>()
+                    .is_some()
+        };
         if !is_directory {
             return None;
         }
@@ -920,28 +1438,107 @@ impl FileLike for ProcDirHandle {
 }
 
 pub fn procfs_metadata_from_inode(inode: &Arc<dyn Inode>) -> Option<ProcMetadata> {
-    if let Some(dir) = inode.as_any().downcast_ref::<ProcDynamicDirectoryInode>() {
-        return Some(dir.build_metadata());
+    fn helper(inode: &Arc<dyn Inode>, depth: usize) -> Option<ProcMetadata> {
+        if depth == 0 {
+            return None;
+        }
+        if let Some(dir) = inode.as_any().downcast_ref::<ProcDynamicDirectoryInode>() {
+            return Some(dir.build_metadata());
+        }
+        if let Some(dir) = inode.as_any().downcast_ref::<ProcPidDirectoryInode>() {
+            return Some(dir.build_metadata());
+        }
+        if let Some(dir) = inode.as_any().downcast_ref::<ProcSelfDirectoryInode>() {
+            return Some(dir.build_metadata());
+        }
+        if let Some(file) = inode.as_any().downcast_ref::<ProcMeminfoInode>() {
+            return Some(file.build_metadata());
+        }
+        if let Some(file) = inode.as_any().downcast_ref::<ProcVersionInode>() {
+            return Some(file.build_metadata());
+        }
+        if let Some(file) = inode.as_any().downcast_ref::<ProcEnvironInode>() {
+            return Some(file.build_metadata());
+        }
+        if let Some(file) = inode.as_any().downcast_ref::<ProcCmdlineInode>() {
+            return Some(file.build_metadata());
+        }
+        if let Some(dir) = inode.as_any().downcast_ref::<ProcFdDirectoryInode>() {
+            return Some(dir.build_metadata());
+        }
+        if let Some(file) = inode.as_any().downcast_ref::<ProcStatusInode>() {
+            return Some(file.build_metadata());
+        }
+        // Inline handling for ProcFdLinkInode to avoid recursive size() -> procfs_metadata_from_inode loop
+        if let Some(link) = inode.as_any().downcast_ref::<ProcFdLinkInode>() {
+            // compute current target size without calling link.size() to prevent recursion
+            let process_opt = if let Some(pid) = link.pid {
+                Process::get_process(pid)
+            } else {
+                Some(current_process())
+            };
+            if process_opt.is_none() {
+                return Some(link.build_metadata_with_size(0));
+            }
+            let process = process_opt.unwrap();
+            let file_arc = {
+                let table = process.file_table();
+                let entry = table.get(link.fd as i32);
+                if entry.is_none() {
+                    return Some(link.build_metadata_with_size(0));
+                }
+                entry.unwrap().file().clone()
+            };
+            let target = if file_arc
+                .as_any()
+                .downcast_ref::<crate::fs::Stdin>()
+                .is_some()
+            {
+                "anon_inode:stdin".to_string()
+            } else if file_arc
+                .as_any()
+                .downcast_ref::<crate::fs::Stdout>()
+                .is_some()
+            {
+                "anon_inode:stdout".to_string()
+            } else if file_arc
+                .as_any()
+                .downcast_ref::<crate::fs::Stderr>()
+                .is_some()
+            {
+                "anon_inode:stderr".to_string()
+            } else if let Some(pipe_reader) = file_arc
+                .as_any()
+                .downcast_ref::<crate::fs::pipe::PipeReader>()
+            {
+                format!("pipe:{}", pipe_reader.pipe_id())
+            } else if let Some(pipe_writer) = file_arc
+                .as_any()
+                .downcast_ref::<crate::fs::pipe::PipeWriter>()
+            {
+                format!("pipe:{}", pipe_writer.pipe_id())
+            } else if let Some(file_inode) = file_arc
+                .as_any()
+                .downcast_ref::<crate::fs::util::FileInode>()
+            {
+                let inner_inode = file_inode.inode();
+                if let Some(meta) = helper(&inner_inode, depth - 1) {
+                    format!("inode:{}", meta.inode)
+                } else {
+                    "file:unknown".to_string()
+                }
+            } else {
+                "unknown".to_string()
+            };
+            return Some(link.build_metadata_with_size(target.len() as u64));
+        }
+        if let Some(err) = inode.as_any().downcast_ref::<ProcErrorInode>() {
+            return Some(err.build_metadata());
+        }
+        None
     }
-    if let Some(dir) = inode.as_any().downcast_ref::<ProcPidDirectoryInode>() {
-        return Some(dir.build_metadata());
-    }
-    if let Some(dir) = inode.as_any().downcast_ref::<ProcSelfDirectoryInode>() {
-        return Some(dir.build_metadata());
-    }
-    if let Some(file) = inode.as_any().downcast_ref::<ProcMeminfoInode>() {
-        return Some(file.build_metadata());
-    }
-    if let Some(file) = inode.as_any().downcast_ref::<ProcVersionInode>() {
-        return Some(file.build_metadata());
-    }
-    if let Some(file) = inode.as_any().downcast_ref::<ProcEnvironInode>() {
-        return Some(file.build_metadata());
-    }
-    if let Some(err) = inode.as_any().downcast_ref::<ProcErrorInode>() {
-        return Some(err.build_metadata());
-    }
-    None
+
+    helper(inode, 6)
 }
 
 fn normalize_single_component(input: &str) -> Option<&str> {

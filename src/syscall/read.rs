@@ -26,9 +26,13 @@ pub fn sys_read(
         .writer(user_buf_addr, buf_len)
         .unwrap();
 
-    let file_table = current_process.file_table();
-    let file = file_table.get(fd).ok_or(Error::new(Errno::EBADF))?;
-    let read_len = file.file().read(writer)?;
+    // Clone the Arc to the file entry while holding the file_table lock, then drop the lock
+    let file = {
+        let table = current_process.file_table();
+        let entry = table.get(fd).ok_or(Error::new(Errno::EBADF))?;
+        entry.file().clone()
+    };
+    let read_len = file.read(writer)?;
 
     Ok(SyscallReturn(read_len as _))
 }

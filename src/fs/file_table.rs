@@ -89,6 +89,17 @@ impl FileTable {
         self.table.get(fd as usize)?.as_ref()
     }
 
+    /// Iterate over all open file descriptors and return (fd, Arc<FileLike>) pairs.
+    pub fn iter_fds(&self) -> alloc::vec::Vec<(FileDescriptor, alloc::sync::Arc<dyn FileLike>)> {
+        let mut res = alloc::vec::Vec::new();
+        for (i, entry) in self.table.iter().enumerate() {
+            if let Some(e) = entry {
+                res.push((i as FileDescriptor, e.file.clone()));
+            }
+        }
+        res
+    }
+
     /// Closes a file descriptor
     pub fn close(&mut self, fd: FileDescriptor) -> Option<FileEntry> {
         let entry = self.table.get_mut(fd as usize)?.take()?;

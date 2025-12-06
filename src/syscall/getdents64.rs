@@ -22,9 +22,12 @@ pub fn sys_getdents64(
         .writer(dirp_addr, count)
         .map_err(|_| Error::new(Errno::EFAULT))?;
 
-    let file_table = current_process.file_table();
-    let entry = file_table.get(fd).ok_or(Error::new(Errno::EBADF))?;
-    let file = entry.file();
+    // Clone file Arc while holding file_table lock, then drop the lock
+    let file = {
+        let table = current_process.file_table();
+        let entry = table.get(fd).ok_or(Error::new(Errno::EBADF))?;
+        entry.file().clone()
+    };
 
     if let Some(dir_handle) = file.as_any().downcast_ref::<ProcDirHandle>() {
         let written = dir_handle.write_dirents(writer)?;

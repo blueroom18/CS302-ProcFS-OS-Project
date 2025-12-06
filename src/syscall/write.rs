@@ -1,7 +1,6 @@
 use core::str;
 
 use alloc::{sync::Arc, vec};
-use log::debug;
 use ostd::{
     Pod, early_print,
     mm::{FallibleVmRead, Vaddr, VmWriter},
@@ -26,10 +25,7 @@ pub fn sys_writev(
     io_vec_count: usize,
     current_process: &Arc<Process>,
 ) -> Result<SyscallReturn> {
-    debug!(
-        "[SYS_WRITEV] Fd: {:?}, vec ptr: {:x?}, vec count: {:?}",
-        fd, io_vec_ptr, io_vec_count
-    );
+    // Syscall writev: minimal logging to avoid excessive VM serial output.
 
     let mut total_len = 0;
 
@@ -67,10 +63,7 @@ pub fn sys_write(
     count: usize,
     current_process: &Arc<Process>,
 ) -> Result<SyscallReturn> {
-    debug!(
-        "[SYS_WRITE] Fd: {:?}, buf: {:x?}, count: {:?}",
-        fd, buf, count
-    );
+    // Syscall write: minimal logging to avoid excessive VM serial output.
 
     let reader = current_process
         .memory_space()
@@ -78,9 +71,13 @@ pub fn sys_write(
         .reader(buf, count)
         .unwrap();
 
-    let file_table = current_process.file_table();
-    let file = file_table.get(fd).ok_or(Error::new(Errno::EBADF))?;
-    let write_len = file.file().write(reader)?;
+    // Clone the Arc to the file entry while holding the file_table lock, then drop the lock
+    let file = {
+        let table = current_process.file_table();
+        let entry = table.get(fd).ok_or(Error::new(Errno::EBADF))?;
+        entry.file().clone()
+    };
+    let write_len = file.write(reader)?;
 
     Ok(SyscallReturn(write_len as _))
 }

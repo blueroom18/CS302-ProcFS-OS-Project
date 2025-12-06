@@ -3,7 +3,6 @@ use core::ffi::CStr;
 use alloc::string::ToString;
 use alloc::sync::Arc;
 use alloc::vec;
-use log::debug;
 use ostd::mm::{FallibleVmRead, Vaddr, VmWriter};
 
 use crate::error::Result;
@@ -18,10 +17,7 @@ pub fn sys_openat(
     mode: usize,
     current_process: &Arc<Process>,
 ) -> Result<SyscallReturn> {
-    debug!(
-        "[SYS_OPENAT] dfd: {:#x}, file_name: {:#x}, flags: {:#x}, mode: {:#x}",
-        dfd, file_name, flags, mode
-    );
+    // Suppress verbose debug logging in openat for cleaner test output.
 
     // The max file name: 255 bytes + 1(\0)
     const MAX_FILENAME_LENGTH: usize = 256;

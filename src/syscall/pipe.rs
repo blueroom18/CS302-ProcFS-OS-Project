@@ -1,5 +1,4 @@
 use alloc::sync::Arc;
-use log::debug;
 use ostd::Pod;
 use ostd::mm::Vaddr;
 
@@ -21,10 +20,7 @@ pub fn sys_pipe2(
     flags: i32,
     current_process: &Arc<Process>,
 ) -> Result<SyscallReturn> {
-    debug!(
-        "[SYS_PIPE2] address: {:#x}, flags: {:#x}",
-        pipe_address, flags
-    );
+    // Suppress debug output for pipe creation in normal test runs.
 
     let (reader, writer) = Pipe::new_pair();
 

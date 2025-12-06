@@ -4,17 +4,24 @@ const ENVIRON: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/environ");
 const EXEC: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/exec");
+const FD_TEST: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/fd_test");
 const FORK: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/fork");
 const HELLO_WORLD: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/hello_world");
 const INIT_PROC: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/init_proc");
-const LS: &[u8] = include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/ls");
+const LS: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/ls");
 const PIPE: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/pipe");
+const PROC_CMDLINE: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_cmdline");
 const PROC_DEMO: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_demo");
+const PROC_STATUS: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_status");
 const RAMFS: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/ramfs");
 const READ_STDIN: &[u8] =
@@ -36,12 +43,15 @@ pub fn init() {
         user_progs.insert("eat_mem", EAT_MEM);
         user_progs.insert("environ", ENVIRON);
         user_progs.insert("exec", EXEC);
+        user_progs.insert("fd_test", FD_TEST);
         user_progs.insert("fork", FORK);
         user_progs.insert("hello_world", HELLO_WORLD);
         user_progs.insert("init_proc", INIT_PROC);
         user_progs.insert("ls", LS);
         user_progs.insert("pipe", PIPE);
+        user_progs.insert("proc_cmdline", PROC_CMDLINE);
         user_progs.insert("proc_demo", PROC_DEMO);
+        user_progs.insert("proc_status", PROC_STATUS);
         user_progs.insert("ramfs", RAMFS);
         user_progs.insert("read_stdin", READ_STDIN);
         user_progs.insert("reparent", REPARENT);

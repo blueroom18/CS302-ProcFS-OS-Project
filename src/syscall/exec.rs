@@ -1,7 +1,7 @@
 use core::ffi::CStr;
 
 use alloc::{sync::Arc, vec, vec::Vec};
-use log::{debug, info};
+use log::info;
 use ostd::arch::cpu::context::UserContext;
 use ostd::mm::{FallibleVmRead, FallibleVmWrite, Vaddr, VmReader, VmWriter};
 use ostd::user::UserContextApi;
@@ -17,10 +17,7 @@ pub fn sys_execve(
     current_process: &Arc<Process>,
     user_context: &mut UserContext,
 ) -> Result<SyscallReturn> {
-    debug!(
-        "[SYS_EXECVE] path vaddr: {:#x?}, argv vaddr: {:#x?}, envp vaddr: {:#x?}",
-        path, argv, envp
-    );
+    // Suppress verbose debug logging during execve in test runs.
 
     // The max file name: 255 bytes + 1(\0)
     const MAX_FILENAME_LENGTH: usize = 256;
@@ -49,6 +46,14 @@ pub fn sys_execve(
     // 1. Cleanup all the memory space, including heap
     // 2. Change the user context to zero
     // 3. Parse ELF and load program
+
+    // Store cmdline bytes in process (NUL-separated, trailing NUL)
+    let mut cmdline_bytes: Vec<u8> = Vec::new();
+    for arg in args.iter() {
+        cmdline_bytes.extend_from_slice(arg);
+        cmdline_bytes.push(0u8);
+    }
+    current_process.set_cmdline_bytes(cmdline_bytes);
 
     let mut new_context = current_process.exec(binary);
     setup_user_stack(current_process, &mut new_context, &args, &env)?;

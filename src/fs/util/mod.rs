@@ -24,14 +24,22 @@ impl FileInode {
 }
 
 impl FileLike for FileInode {
-    fn read(&self, mut writer: ostd::mm::VmWriter) -> crate::error::Result<usize> {
+    fn read(&self, writer: ostd::mm::VmWriter) -> crate::error::Result<usize> {
         let off = self.offset.load(Ordering::Relaxed);
-        let len = self.inode.read_at(off, writer)?;
+        let len = match self.inode.read_at(off, writer) {
+            Ok(n) => {
+                // read successful
+                n
+            }
+            Err(e) => {
+                return Err(e);
+            }
+        };
         self.offset.fetch_add(len, Ordering::Relaxed);
         Ok(len)
     }
 
-    fn write(&self, mut reader: ostd::mm::VmReader) -> crate::error::Result<usize> {
+    fn write(&self, reader: ostd::mm::VmReader) -> crate::error::Result<usize> {
         let off = self.offset.load(Ordering::Relaxed);
         let len = self.inode.write_at(off, reader)?;
         self.offset.fetch_add(len, Ordering::Relaxed);
