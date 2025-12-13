@@ -1,7 +1,7 @@
 const EAT_MEM: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/eat_mem");
-const ENVIRON: &[u8] =
-    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/environ");
+const PROC_ENVIRON: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_environ");
 const EXEC: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/exec");
 const FD_TEST: &[u8] =
@@ -20,6 +20,8 @@ const PROC_CMDLINE: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_cmdline");
 const PROC_DEMO: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_demo");
+const PROC_MAPS: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_maps");
 const PROC_STATUS: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_status");
 const RAMFS: &[u8] =
@@ -41,7 +43,7 @@ pub fn init() {
     super::USER_PROGS.call_once(|| {
         let mut user_progs = alloc::collections::btree_map::BTreeMap::new();
         user_progs.insert("eat_mem", EAT_MEM);
-        user_progs.insert("environ", ENVIRON);
+        user_progs.insert("proc_environ", PROC_ENVIRON);
         user_progs.insert("exec", EXEC);
         user_progs.insert("fd_test", FD_TEST);
         user_progs.insert("fork", FORK);
@@ -51,6 +53,7 @@ pub fn init() {
         user_progs.insert("pipe", PIPE);
         user_progs.insert("proc_cmdline", PROC_CMDLINE);
         user_progs.insert("proc_demo", PROC_DEMO);
+        user_progs.insert("proc_maps", PROC_MAPS);
         user_progs.insert("proc_status", PROC_STATUS);
         user_progs.insert("ramfs", RAMFS);
         user_progs.insert("read_stdin", READ_STDIN);

@@ -1,11 +1,11 @@
 pub mod mapping;
 
-use alloc::{collections::linked_list::LinkedList, sync::Arc};
+use alloc::{collections::linked_list::LinkedList, sync::Arc, vec::Vec};
 pub use mapping::VmMapping;
 use ostd::{
     mm::{
-        CachePolicy, FrameAllocOptions, MAX_USERSPACE_VADDR, PAGE_SIZE, PageProperty, Segment,
-        VmSpace, io_util::HasVmReaderWriter,
+        CachePolicy, FrameAllocOptions, MAX_USERSPACE_VADDR, PAGE_SIZE, PageFlags, PageProperty,
+        Segment, VmSpace, io_util::HasVmReaderWriter,
     },
     sync::SpinLock,
     task::disable_preempt,
@@ -87,6 +87,32 @@ impl MemorySpace {
 
     pub fn vm_space(&self) -> &Arc<VmSpace> {
         &self.vm_space
+    }
+
+    /// Return total mapped bytes in this memory space (sum of mapping pages * PAGE_SIZE).
+    pub fn total_mapped_bytes(&self) -> usize {
+        let mappings = self.mappings.lock();
+        let mut sum: usize = 0;
+        for mapping in mappings.iter() {
+            sum += mapping.pages() * PAGE_SIZE;
+        }
+        sum
+    }
+
+    /// Return total resident bytes. Currently approximated as mapped bytes.
+    pub fn total_resident_bytes(&self) -> usize {
+        // In this simple model every mapping has frames allocated, so resident ~= mapped
+        self.total_mapped_bytes()
+    }
+
+    /// Return a snapshot vector of mappings: (base_vaddr, pages, perms)
+    pub fn mappings_info(&self) -> Vec<(usize, usize, PageFlags)> {
+        let mappings = self.mappings.lock();
+        let mut info = Vec::new();
+        for mapping in mappings.iter() {
+            info.push((mapping.base_vaddr(), mapping.pages(), mapping.perms()));
+        }
+        info
     }
 
     pub fn clear(&self) {

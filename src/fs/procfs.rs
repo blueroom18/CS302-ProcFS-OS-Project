@@ -11,7 +11,7 @@ use core::{any::Any, cmp::min, time::Duration};
 use osdk_frame_allocator::load_total_free_size;
 use ostd::{
     boot::{boot_info, memory_region::MemoryRegionType},
-    mm::{FallibleVmWrite, VmReader, VmWriter},
+    mm::{FallibleVmWrite, PAGE_SIZE, PageFlags, VmReader, VmWriter},
 };
 use spin::{Mutex, Once};
 
@@ -435,6 +435,10 @@ impl ProcPidDirectoryInode {
         entries.insert("environ", environ_file);
         entries.insert("cmdline", cmdline_file);
         entries.insert("status", status_file);
+        let maps_file: Arc<dyn Inode> = Arc::new(ProcMapsInode::new(Some(pid)));
+        let smaps_file: Arc<dyn Inode> = Arc::new(ProcSmapsInode::new(Some(pid)));
+        entries.insert("maps", maps_file);
+        entries.insert("smaps", smaps_file);
         let fd_dir: Arc<dyn Inode> =
             Arc::new(ProcFdDirectoryInode::new(Some(pid), not_found.clone()));
         entries.insert("fd", fd_dir);
@@ -531,6 +535,10 @@ impl ProcSelfDirectoryInode {
         entries.insert("environ", environ_file);
         entries.insert("cmdline", cmdline_file);
         entries.insert("status", status_file);
+        let maps_file: Arc<dyn Inode> = Arc::new(ProcMapsInode::new(None));
+        let smaps_file: Arc<dyn Inode> = Arc::new(ProcSmapsInode::new(None));
+        entries.insert("maps", maps_file);
+        entries.insert("smaps", smaps_file);
         let fd_dir: Arc<dyn Inode> = Arc::new(ProcFdDirectoryInode::new(None, not_found.clone()));
         entries.insert("fd", fd_dir);
         ProcSelfDirectoryInode {
@@ -972,9 +980,13 @@ impl Inode for ProcFdLinkInode {
             "anon_inode:stdout".to_string()
         } else if file.as_any().downcast_ref::<crate::fs::Stderr>().is_some() {
             "anon_inode:stderr".to_string()
-        } else if let Some(pipe_reader) = file.as_any().downcast_ref::<crate::fs::pipe::PipeReader>() {
+        } else if let Some(pipe_reader) =
+            file.as_any().downcast_ref::<crate::fs::pipe::PipeReader>()
+        {
             format!("pipe:{}", pipe_reader.pipe_id())
-        } else if let Some(pipe_writer) = file.as_any().downcast_ref::<crate::fs::pipe::PipeWriter>() {
+        } else if let Some(pipe_writer) =
+            file.as_any().downcast_ref::<crate::fs::pipe::PipeWriter>()
+        {
             format!("pipe:{}", pipe_writer.pipe_id())
         } else if let Some(file_inode) = file.as_any().downcast_ref::<crate::fs::util::FileInode>()
         {
@@ -1033,9 +1045,13 @@ impl Inode for ProcFdLinkInode {
             "anon_inode:stdout".to_string()
         } else if file.as_any().downcast_ref::<crate::fs::Stderr>().is_some() {
             "anon_inode:stderr".to_string()
-        } else if let Some(pipe_reader) = file.as_any().downcast_ref::<crate::fs::pipe::PipeReader>() {
+        } else if let Some(pipe_reader) =
+            file.as_any().downcast_ref::<crate::fs::pipe::PipeReader>()
+        {
             format!("pipe:{}", pipe_reader.pipe_id())
-        } else if let Some(pipe_writer) = file.as_any().downcast_ref::<crate::fs::pipe::PipeWriter>() {
+        } else if let Some(pipe_writer) =
+            file.as_any().downcast_ref::<crate::fs::pipe::PipeWriter>()
+        {
             format!("pipe:{}", pipe_writer.pipe_id())
         } else if let Some(file_inode) = file.as_any().downcast_ref::<crate::fs::util::FileInode>()
         {
@@ -1050,6 +1066,214 @@ impl Inode for ProcFdLinkInode {
         };
         let len = target.len();
         len
+    }
+}
+
+// /proc/[pid]/maps - list memory mappings
+pub struct ProcMapsInode {
+    pid: Option<usize>,
+    metadata: InodeMeta,
+    inode_id: u64,
+}
+
+impl ProcMapsInode {
+    pub fn new(pid: Option<usize>) -> Self {
+        ProcMapsInode {
+            pid,
+            metadata: InodeMeta {
+                size: 0,
+                atime: Duration::new(0, 0),
+                mtime: Duration::new(0, 0),
+                ctime: Duration::new(0, 0),
+            },
+            inode_id: alloc_proc_inode(),
+        }
+    }
+
+    fn get_maps_string(&self) -> Result<String> {
+        let process = if let Some(pid) = self.pid {
+            Process::get_process(pid).ok_or_else(|| Error::new(Errno::ENOENT))?
+        } else {
+            current_process()
+        };
+
+        let mut s = String::new();
+        let mappings = process.memory_space().mappings_info();
+        for (base, pages, perms) in mappings {
+            let start = base;
+            let end = base + pages * PAGE_SIZE;
+            // offset, dev, inode, pathname are not tracked; give defaults
+            let perms = perms_to_string(perms);
+            let offset = 0u64;
+            let dev = "00:00";
+            let inode = 0u64;
+            let pathname = "";
+            s.push_str(&format!(
+                "{:016x}-{:016x} {} {:08x} {} {} {}\n",
+                start, end, perms, offset, dev, inode, pathname
+            ));
+        }
+        Ok(s)
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        let size = match self.get_maps_string() {
+            Ok(s) => s.len() as u64,
+            Err(_) => 0,
+        };
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFREG | 0o444,
+            nlink: 1,
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
+    }
+}
+
+impl Inode for ProcMapsInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn open(self: Arc<Self>, _name: String) -> Arc<dyn Inode> {
+        self
+    }
+    fn read_at(&self, offset: usize, mut writer: VmWriter) -> Result<usize> {
+        let s = self.get_maps_string()?;
+        let bytes = s.as_bytes();
+        if offset >= bytes.len() {
+            return Ok(0);
+        }
+        let read_len = min(bytes.len() - offset, writer.avail());
+        writer
+            .write_fallible(&mut VmReader::from(&bytes[offset..offset + read_len]))
+            .map_err(|_| Error::new(Errno::EFAULT))?;
+        Ok(read_len)
+    }
+    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
+        Err(Error::new(Errno::EROFS))
+    }
+    fn metadata(&self) -> &InodeMeta {
+        &self.metadata
+    }
+    fn size(&self) -> usize {
+        match self.get_maps_string() {
+            Ok(s) => s.len(),
+            Err(_) => 0,
+        }
+    }
+}
+
+// /proc/[pid]/smaps - extended mapping information
+pub struct ProcSmapsInode {
+    pid: Option<usize>,
+    metadata: InodeMeta,
+    inode_id: u64,
+}
+
+impl ProcSmapsInode {
+    pub fn new(pid: Option<usize>) -> Self {
+        ProcSmapsInode {
+            pid,
+            metadata: InodeMeta {
+                size: 0,
+                atime: Duration::new(0, 0),
+                mtime: Duration::new(0, 0),
+                ctime: Duration::new(0, 0),
+            },
+            inode_id: alloc_proc_inode(),
+        }
+    }
+
+    fn get_smaps_string(&self) -> Result<String> {
+        let process = if let Some(pid) = self.pid {
+            Process::get_process(pid).ok_or_else(|| Error::new(Errno::ENOENT))?
+        } else {
+            current_process()
+        };
+
+        let mut s = String::new();
+        let mappings = process.memory_space().mappings_info();
+        for (base, pages, perms) in mappings {
+            let start = base;
+            let end = base + pages * PAGE_SIZE;
+            let perms = perms_to_string(perms);
+            let offset = 0u64;
+            let dev = "00:00";
+            let inode = 0u64;
+            let pathname = "";
+            // header line like maps
+            s.push_str(&format!(
+                "{:016x}-{:016x} {} {:08x} {} {} {}\n",
+                start, end, perms, offset, dev, inode, pathname
+            ));
+            let size_kb = (pages * PAGE_SIZE) / 1024;
+            let rss_kb = size_kb; // approximate resident == mapped
+            s.push_str(&format!("Size:\t{} kB\n", size_kb));
+            s.push_str(&format!("Rss:\t{} kB\n", rss_kb));
+            s.push_str(&format!("Pss:\t{} kB\n", rss_kb));
+            s.push_str("Shared_Clean:\t0 kB\nShared_Dirty:\t0 kB\nPrivate_Clean:\t0 kB\nPrivate_Dirty:\t0 kB\n");
+        }
+        Ok(s)
+    }
+
+    fn build_metadata(&self) -> ProcMetadata {
+        let size = match self.get_smaps_string() {
+            Ok(s) => s.len() as u64,
+            Err(_) => 0,
+        };
+        ProcMetadata {
+            inode: self.inode_id,
+            mode: S_IFREG | 0o444,
+            nlink: 1,
+            uid: PROC_DEFAULT_UID,
+            gid: PROC_DEFAULT_GID,
+            size,
+            block_size: PROC_BLOCK_SIZE,
+            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+            atime: 0,
+            mtime: 0,
+            ctime: 0,
+        }
+    }
+}
+
+impl Inode for ProcSmapsInode {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn open(self: Arc<Self>, _name: String) -> Arc<dyn Inode> {
+        self
+    }
+    fn read_at(&self, offset: usize, mut writer: VmWriter) -> Result<usize> {
+        let s = self.get_smaps_string()?;
+        let bytes = s.as_bytes();
+        if offset >= bytes.len() {
+            return Ok(0);
+        }
+        let read_len = min(bytes.len() - offset, writer.avail());
+        writer
+            .write_fallible(&mut VmReader::from(&bytes[offset..offset + read_len]))
+            .map_err(|_| Error::new(Errno::EFAULT))?;
+        Ok(read_len)
+    }
+    fn write_at(&self, _offset: usize, _reader: VmReader) -> Result<usize> {
+        Err(Error::new(Errno::EROFS))
+    }
+    fn metadata(&self) -> &InodeMeta {
+        &self.metadata
+    }
+    fn size(&self) -> usize {
+        match self.get_smaps_string() {
+            Ok(s) => s.len(),
+            Err(_) => 0,
+        }
     }
 }
 pub struct ProcStatusInode {
@@ -1091,24 +1315,30 @@ impl ProcStatusInode {
         let pid = process.pid();
         let ppid = process.ppid();
         let memory_kb = process.memory_usage_kb();
+        // Use memory_space to derive VmSize and VmRSS (approximate)
+        let vm_size_kb = process.memory_space().total_mapped_bytes() / 1024;
+        let vm_rss_kb = process.memory_space().total_resident_bytes() / 1024;
 
-        // 添加更多字段使输出更完整
+        // Only include fields that are actually implemented in this kernel:
+        // Name, State, Pid, PPid, Threads, VmSize, VmRSS
         let threads = 1; // 单线程实现
-        let tgid = pid; // 线程组ID（单线程实现中等于PID）
-        let ngid = 0; // NUMA组ID（简化）
-        let tracer_pid = 0; // 跟踪进程PID（简化）
 
-        // 构建状态字符串，格式类似Linux的/proc/[pid]/status
+        // 构建状态字符串，格式类似Linux的/proc/[pid]/status，但移除了未实现的字段
         let status = format!(
             "Name:\t{name}\n\
              State:\t{state}\n\
-             Tgid:\t{tgid}\n\
-             Ngid:\t{ngid}\n\
              Pid:\t{pid}\n\
              PPid:\t{ppid}\n\
-             TracerPid:\t{tracer_pid}\n\
              Threads:\t{threads}\n\
-             VmSize:\t{memory_kb} kB\n"
+             VmSize:\t{vm_size_kb} kB\n\
+             VmRSS:\t{vm_rss_kb} kB\n",
+            name = name,
+            state = state,
+            pid = pid,
+            ppid = ppid,
+            threads = threads,
+            vm_size_kb = vm_size_kb,
+            vm_rss_kb = vm_rss_kb,
         );
 
         Ok(status)
@@ -1333,6 +1563,32 @@ fn dir_entry_type_from_inode(inode: &Arc<dyn Inode>) -> DirEntryType {
     } else {
         DirEntryType::Regular
     }
+}
+
+fn perms_to_string(perms: PageFlags) -> String {
+    // Fallback: inspect Debug representation to guess flags (works across PageFlags APIs)
+    let repr = format!("{:?}", perms).to_ascii_lowercase();
+    let r = if repr.contains('r') || repr.contains("read") {
+        'r'
+    } else {
+        '-'
+    };
+    let w = if repr.contains('w') || repr.contains("write") {
+        'w'
+    } else {
+        '-'
+    };
+    let x = if repr.contains('x') || repr.contains("exec") || repr.contains("execute") {
+        'x'
+    } else {
+        '-'
+    };
+    let mut s = String::new();
+    s.push(r);
+    s.push(w);
+    s.push(x);
+    s.push('p');
+    s
 }
 
 fn calc_blocks(size: u64, block_size: u32) -> u64 {

@@ -256,9 +256,9 @@ impl Process {
         }
     }
 
-    // 获取内存使用量的公共方法（简化实现）
     pub fn memory_usage_kb(&self) -> usize {
-        4096
+        let bytes = self.memory_space.total_resident_bytes();
+        bytes / 1024
     }
 
     pub fn get_process(pid: Pid) -> Option<Arc<Process>> {
