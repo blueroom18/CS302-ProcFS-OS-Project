@@ -164,7 +164,7 @@ fn write_stat_to_user(
     write_i64(&mut writer, 0)?;
     write_i64(&mut writer, metadata.ctime as i64)?;
     write_i64(&mut writer, 0)?;
-    write_i64(&mut writer, 0)?;
+    write_i64(&mut writer, metadata.birthtime as i64)?;
     write_i64(&mut writer, 0)?;
     Ok(())
 }
@@ -203,6 +203,7 @@ struct StatMetadata {
     atime: u64,
     mtime: u64,
     ctime: u64,
+    birthtime: u64,
 }
 
 impl From<ProcMetadata> for StatMetadata {
@@ -219,6 +220,7 @@ impl From<ProcMetadata> for StatMetadata {
             atime: meta.atime,
             mtime: meta.mtime,
             ctime: meta.ctime,
+            birthtime: meta.birthtime,
         }
     }
 }
@@ -238,6 +240,7 @@ impl StatMetadata {
             atime: 0,
             mtime: 0,
             ctime: 0,
+            birthtime: 0,
         }
     }
 }
@@ -272,5 +275,6 @@ struct UserStatLayout {
     st_mtime_nsec: i64,
     st_ctime_sec: i64,
     st_ctime_nsec: i64,
-    __unused: [i64; 2],
+    st_birthtime_sec: i64,
+    st_birthtime_nsec: i64,
 }

@@ -28,6 +28,8 @@ use crate::process::heap::UserHeap;
 use crate::process::status::ProcessStatus;
 
 pub const USER_STACK_SIZE: usize = 8192 * 1024; // 8MB
+const DEFAULT_USER_UID: u32 = 1000;
+const DEFAULT_USER_GID: u32 = 1000;
 
 static PROCESS_TABLE: Mutex<BTreeMap<Pid, Arc<Process>>> = Mutex::new(BTreeMap::new());
 
@@ -45,6 +47,10 @@ pub struct Process {
     // ======================== Basic info of process ===========================
     /// The id of this process.
     pid: Pid,
+    /// Effective user ID for the process.
+    uid: u32,
+    /// Effective group ID for the process.
+    gid: u32,
     /// Process state
     status: ProcessStatus,
     /// The thread of this process
@@ -86,6 +92,8 @@ impl Process {
 
         let process = Arc::new(Process {
             pid: alloc_pid(),
+            uid: DEFAULT_USER_UID,
+            gid: DEFAULT_USER_GID,
             status: ProcessStatus::new(),
             task: Once::new(),
             memory_space,
@@ -119,6 +127,8 @@ impl Process {
 
         let child_process = Arc::new(Process {
             pid: alloc_pid(),
+            uid: self.uid,
+            gid: self.gid,
             status: ProcessStatus::new(),
             task: Once::new(),
             memory_space,
@@ -222,6 +232,14 @@ impl Process {
         self.pid
     }
 
+    pub fn uid(&self) -> u32 {
+        self.uid
+    }
+
+    pub fn gid(&self) -> u32 {
+        self.gid
+    }
+
     pub fn run(&self) {
         self.task.get().unwrap().run();
     }
@@ -309,6 +327,11 @@ impl Process {
         }
 
         environ.push(env_entry);
+    }
+
+    pub fn replace_environ(&self, new_environ: Vec<String>) {
+        let mut environ = self.environ.lock();
+        *environ = new_environ;
     }
 
     pub fn get_environ_variable(&self, key: &str) -> Option<String> {

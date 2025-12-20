@@ -1,7 +1,7 @@
+const CHANGE_ENVIRON: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/change_environ");
 const EAT_MEM: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/eat_mem");
-const PROC_ENVIRON: &[u8] =
-    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_environ");
 const EXEC: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/exec");
 const FD_TEST: &[u8] =
@@ -20,6 +20,8 @@ const PROC_CMDLINE: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_cmdline");
 const PROC_DEMO: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_demo");
+const PROC_ENVIRON: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_environ");
 const PROC_MAPS: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/proc_maps");
 const PROC_STATUS: &[u8] =
@@ -34,6 +36,10 @@ const RR_TEST: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/rr_test");
 const SHELL: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/shell");
+const START_FIFTEEN_NEW_PROCESSES: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/start_fifteen_new_processes");
+const START_FIVE_NEW_PROCESSES: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/start_five_new_processes");
 const STAT: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/stat");
 const WAIT: &[u8] =
@@ -42,8 +48,8 @@ const WAIT: &[u8] =
 pub fn init() {
     super::USER_PROGS.call_once(|| {
         let mut user_progs = alloc::collections::btree_map::BTreeMap::new();
+        user_progs.insert("change_environ", CHANGE_ENVIRON);
         user_progs.insert("eat_mem", EAT_MEM);
-        user_progs.insert("proc_environ", PROC_ENVIRON);
         user_progs.insert("exec", EXEC);
         user_progs.insert("fd_test", FD_TEST);
         user_progs.insert("fork", FORK);
@@ -53,6 +59,7 @@ pub fn init() {
         user_progs.insert("pipe", PIPE);
         user_progs.insert("proc_cmdline", PROC_CMDLINE);
         user_progs.insert("proc_demo", PROC_DEMO);
+        user_progs.insert("proc_environ", PROC_ENVIRON);
         user_progs.insert("proc_maps", PROC_MAPS);
         user_progs.insert("proc_status", PROC_STATUS);
         user_progs.insert("ramfs", RAMFS);
@@ -60,6 +67,8 @@ pub fn init() {
         user_progs.insert("reparent", REPARENT);
         user_progs.insert("rr_test", RR_TEST);
         user_progs.insert("shell", SHELL);
+        user_progs.insert("start_fifteen_new_processes", START_FIFTEEN_NEW_PROCESSES);
+        user_progs.insert("start_five_new_processes", START_FIVE_NEW_PROCESSES);
         user_progs.insert("stat", STAT);
         user_progs.insert("wait", WAIT);
         user_progs

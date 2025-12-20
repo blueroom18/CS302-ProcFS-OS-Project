@@ -12,6 +12,7 @@ use osdk_frame_allocator::load_total_free_size;
 use ostd::{
     boot::{boot_info, memory_region::MemoryRegionType},
     mm::{FallibleVmWrite, PAGE_SIZE, PageFlags, VmReader, VmWriter},
+    timer::Jiffies,
 };
 use spin::{Mutex, Once};
 
@@ -45,6 +46,7 @@ pub struct ProcMetadata {
     pub atime: u64,
     pub mtime: u64,
     pub ctime: u64,
+    pub birthtime: u64,
 }
 
 pub struct ProcFS {
@@ -84,10 +86,12 @@ impl FileSystem for ProcFS {
 struct ProcMeminfoInode {
     metadata: InodeMeta,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcMeminfoInode {
     fn new() -> Self {
+        let birthtime = current_time_seconds();
         ProcMeminfoInode {
             metadata: InodeMeta {
                 size: 0,
@@ -96,6 +100,7 @@ impl ProcMeminfoInode {
                 ctime: Duration::new(0, 0),
             },
             inode_id: alloc_proc_inode(),
+            birthtime,
         }
     }
 
@@ -110,19 +115,15 @@ impl ProcMeminfoInode {
 
     fn build_metadata(&self) -> ProcMetadata {
         let size = Self::snapshot().len() as u64;
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFREG | 0o444,
-            nlink: 1,
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        build_proc_metadata(
+            self.inode_id,
+            S_IFREG | 0o444,
+            1,
+            PROC_DEFAULT_UID,
+            PROC_DEFAULT_GID,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -159,10 +160,12 @@ impl Inode for ProcMeminfoInode {
 struct ProcVersionInode {
     metadata: InodeMeta,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcVersionInode {
     fn new() -> Self {
+        let birthtime = current_time_seconds();
         ProcVersionInode {
             metadata: InodeMeta {
                 size: 0,
@@ -171,6 +174,7 @@ impl ProcVersionInode {
                 ctime: Duration::new(0, 0),
             },
             inode_id: alloc_proc_inode(),
+            birthtime,
         }
     }
 
@@ -201,19 +205,15 @@ impl ProcVersionInode {
     }
     fn build_metadata(&self) -> ProcMetadata {
         let size = Self::snapshot().len() as u64;
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFREG | 0o444,
-            nlink: 1,
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        build_proc_metadata(
+            self.inode_id,
+            S_IFREG | 0o444,
+            1,
+            PROC_DEFAULT_UID,
+            PROC_DEFAULT_GID,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -251,10 +251,12 @@ pub struct ProcEnvironInode {
     pid: Option<usize>,
     metadata: InodeMeta,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcEnvironInode {
     pub fn new(pid: Option<usize>) -> Self {
+        let birthtime = current_time_seconds();
         ProcEnvironInode {
             pid,
             metadata: InodeMeta {
@@ -264,6 +266,7 @@ impl ProcEnvironInode {
                 ctime: Duration::new(0, 0),
             },
             inode_id: alloc_proc_inode(),
+            birthtime,
         }
     }
 
@@ -282,19 +285,16 @@ impl ProcEnvironInode {
 
     fn build_metadata(&self) -> ProcMetadata {
         let size = self.size() as u64;
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFREG | 0o444,
-            nlink: 1,
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        let (uid, gid) = uid_gid_for_pid(self.pid);
+        build_proc_metadata(
+            self.inode_id,
+            S_IFREG | 0o444,
+            1,
+            uid,
+            gid,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -337,10 +337,12 @@ pub struct ProcCmdlineInode {
     pid: Option<usize>,
     metadata: InodeMeta,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcCmdlineInode {
     pub fn new(pid: Option<usize>) -> Self {
+        let birthtime = current_time_seconds();
         ProcCmdlineInode {
             pid,
             metadata: InodeMeta {
@@ -350,6 +352,7 @@ impl ProcCmdlineInode {
                 ctime: Duration::new(0, 0),
             },
             inode_id: alloc_proc_inode(),
+            birthtime,
         }
     }
 
@@ -368,19 +371,16 @@ impl ProcCmdlineInode {
 
     fn build_metadata(&self) -> ProcMetadata {
         let size = self.size() as u64;
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFREG | 0o444,
-            nlink: 1,
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        let (uid, gid) = uid_gid_for_pid(self.pid);
+        build_proc_metadata(
+            self.inode_id,
+            S_IFREG | 0o444,
+            1,
+            uid,
+            gid,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -424,6 +424,7 @@ pub struct ProcPidDirectoryInode {
     metadata: InodeMeta,
     not_found: Arc<dyn Inode>,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcPidDirectoryInode {
@@ -453,6 +454,7 @@ impl ProcPidDirectoryInode {
             },
             not_found,
             inode_id: alloc_proc_inode(),
+            birthtime: current_time_seconds(),
         }
     }
 
@@ -473,19 +475,18 @@ impl ProcPidDirectoryInode {
     fn build_metadata(&self) -> ProcMetadata {
         let entry_count = self.entries.len() as u32;
         let size = (entry_count as usize * core::mem::size_of::<ProcDirEntry>()) as u64;
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFDIR | 0o555,
-            nlink: (2 + entry_count).max(2),
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        let (uid, gid) = Process::get_process(self.pid)
+            .map(|process| (process.uid(), process.gid()))
+            .unwrap_or((PROC_DEFAULT_UID, PROC_DEFAULT_GID));
+        build_proc_metadata(
+            self.inode_id,
+            S_IFDIR | 0o555,
+            (2 + entry_count).max(2),
+            uid,
+            gid,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -524,6 +525,7 @@ pub struct ProcSelfDirectoryInode {
     metadata: InodeMeta,
     not_found: Arc<dyn Inode>,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcSelfDirectoryInode {
@@ -551,6 +553,7 @@ impl ProcSelfDirectoryInode {
             },
             not_found,
             inode_id: alloc_proc_inode(),
+            birthtime: current_time_seconds(),
         }
     }
     fn select_child(&self, name: &str) -> Arc<dyn Inode> {
@@ -570,19 +573,16 @@ impl ProcSelfDirectoryInode {
     fn build_metadata(&self) -> ProcMetadata {
         let entry_count = self.entries.len() as u32;
         let size = (entry_count as usize * core::mem::size_of::<ProcDirEntry>()) as u64;
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFDIR | 0o555,
-            nlink: (2 + entry_count).max(2),
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        let process = current_process();
+        build_proc_metadata(
+            self.inode_id,
+            S_IFDIR | 0o555,
+            (2 + entry_count).max(2),
+            process.uid(),
+            process.gid(),
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -634,6 +634,7 @@ pub struct ProcDynamicDirectoryInode {
     metadata: InodeMeta,
     not_found: Arc<dyn Inode>,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcDynamicDirectoryInode {
@@ -653,6 +654,7 @@ impl ProcDynamicDirectoryInode {
             },
             not_found,
             inode_id: alloc_proc_inode(),
+            birthtime: current_time_seconds(),
         }
     }
 
@@ -718,19 +720,15 @@ impl ProcDynamicDirectoryInode {
     fn build_metadata(&self) -> ProcMetadata {
         let entry_count = self.list_entries().len() as u32;
         let size = (entry_count as usize * core::mem::size_of::<ProcDirEntry>()) as u64;
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFDIR | 0o555,
-            nlink: (2 + entry_count).max(2),
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        build_proc_metadata(
+            self.inode_id,
+            S_IFDIR | 0o555,
+            (2 + entry_count).max(2),
+            PROC_DEFAULT_UID,
+            PROC_DEFAULT_GID,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -784,10 +782,12 @@ pub struct ProcFdDirectoryInode {
     metadata: InodeMeta,
     not_found: Arc<dyn Inode>,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcFdDirectoryInode {
     pub fn new(pid: Option<usize>, not_found: Arc<dyn Inode>) -> Self {
+        let birthtime = current_time_seconds();
         ProcFdDirectoryInode {
             pid,
             metadata: InodeMeta {
@@ -798,6 +798,7 @@ impl ProcFdDirectoryInode {
             },
             not_found,
             inode_id: alloc_proc_inode(),
+            birthtime,
         }
     }
 
@@ -836,19 +837,16 @@ impl ProcFdDirectoryInode {
     fn build_metadata(&self) -> ProcMetadata {
         let entry_count = self.list_entries().len() as u32;
         let size = (entry_count as usize * core::mem::size_of::<ProcDirEntry>()) as u64;
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFDIR | 0o555,
-            nlink: (2 + entry_count).max(2),
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        let (uid, gid) = uid_gid_for_pid(self.pid);
+        build_proc_metadata(
+            self.inode_id,
+            S_IFDIR | 0o555,
+            (2 + entry_count).max(2),
+            uid,
+            gid,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -858,10 +856,12 @@ pub struct ProcFdLinkInode {
     metadata: InodeMeta,
     inode_id: u64,
     errno_not_found: Arc<dyn Inode>,
+    birthtime: u64,
 }
 
 impl ProcFdLinkInode {
     pub fn new(pid: Option<usize>, fd: usize, not_found: Arc<dyn Inode>) -> Self {
+        let birthtime = current_time_seconds();
         ProcFdLinkInode {
             pid,
             fd,
@@ -873,23 +873,21 @@ impl ProcFdLinkInode {
             },
             inode_id: alloc_proc_inode(),
             errno_not_found: not_found,
+            birthtime,
         }
     }
 
     fn build_metadata_with_size(&self, size: u64) -> ProcMetadata {
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFREG | 0o444,
-            nlink: 1,
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        let (uid, gid) = uid_gid_for_pid(self.pid);
+        build_proc_metadata(
+            self.inode_id,
+            S_IFREG | 0o444,
+            1,
+            uid,
+            gid,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -990,10 +988,16 @@ impl Inode for ProcFdLinkInode {
             format!("pipe:{}", pipe_writer.pipe_id())
         } else if let Some(file_inode) = file.as_any().downcast_ref::<crate::fs::util::FileInode>()
         {
-            // Try to get metadata of underlying inode
             let inode = file_inode.inode();
             if let Some(meta) = procfs_metadata_from_inode(&inode) {
-                format!("inode:{}", meta.inode)
+                format!(
+                    "inode:{} mode={:#05o} uid={} gid={} size={}",
+                    meta.inode,
+                    meta.mode & 0o7777,
+                    meta.uid,
+                    meta.gid,
+                    meta.size
+                )
             } else {
                 "file:unknown".to_string()
             }
@@ -1074,6 +1078,7 @@ pub struct ProcMapsInode {
     pid: Option<usize>,
     metadata: InodeMeta,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcMapsInode {
@@ -1087,6 +1092,7 @@ impl ProcMapsInode {
                 ctime: Duration::new(0, 0),
             },
             inode_id: alloc_proc_inode(),
+            birthtime: current_time_seconds(),
         }
     }
 
@@ -1121,19 +1127,15 @@ impl ProcMapsInode {
             Ok(s) => s.len() as u64,
             Err(_) => 0,
         };
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFREG | 0o444,
-            nlink: 1,
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        build_proc_metadata(
+            self.inode_id,
+            S_IFREG | 0o444,
+            1,
+            PROC_DEFAULT_UID,
+            PROC_DEFAULT_GID,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -1175,6 +1177,7 @@ pub struct ProcSmapsInode {
     pid: Option<usize>,
     metadata: InodeMeta,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcSmapsInode {
@@ -1188,6 +1191,7 @@ impl ProcSmapsInode {
                 ctime: Duration::new(0, 0),
             },
             inode_id: alloc_proc_inode(),
+            birthtime: current_time_seconds(),
         }
     }
 
@@ -1228,19 +1232,15 @@ impl ProcSmapsInode {
             Ok(s) => s.len() as u64,
             Err(_) => 0,
         };
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFREG | 0o444,
-            nlink: 1,
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        build_proc_metadata(
+            self.inode_id,
+            S_IFREG | 0o444,
+            1,
+            PROC_DEFAULT_UID,
+            PROC_DEFAULT_GID,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -1280,6 +1280,7 @@ pub struct ProcStatusInode {
     pid: Option<usize>,
     metadata: InodeMeta,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcStatusInode {
@@ -1293,6 +1294,7 @@ impl ProcStatusInode {
                 ctime: Duration::new(0, 0),
             },
             inode_id: alloc_proc_inode(),
+            birthtime: current_time_seconds(),
         }
     }
 
@@ -1349,19 +1351,16 @@ impl ProcStatusInode {
             Ok(s) => s.len() as u64,
             Err(_) => 0,
         };
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFREG | 0o444,
-            nlink: 1,
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
+        let (uid, gid) = uid_gid_for_pid(self.pid);
+        build_proc_metadata(
+            self.inode_id,
+            S_IFREG | 0o444,
+            1,
+            uid,
+            gid,
             size,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: calc_blocks(size, PROC_BLOCK_SIZE),
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+            self.birthtime,
+        )
     }
 }
 
@@ -1413,6 +1412,7 @@ struct ProcErrorInode {
     errno: Errno,
     metadata: InodeMeta,
     inode_id: u64,
+    birthtime: u64,
 }
 
 impl ProcErrorInode {
@@ -1426,23 +1426,20 @@ impl ProcErrorInode {
                 ctime: Duration::new(0, 0),
             },
             inode_id: alloc_proc_inode(),
+            birthtime: current_time_seconds(),
         }
     }
 
     fn build_metadata(&self) -> ProcMetadata {
-        ProcMetadata {
-            inode: self.inode_id,
-            mode: S_IFREG | 0o000,
-            nlink: 1,
-            uid: PROC_DEFAULT_UID,
-            gid: PROC_DEFAULT_GID,
-            size: 0,
-            block_size: PROC_BLOCK_SIZE,
-            blocks: 0,
-            atime: 0,
-            mtime: 0,
-            ctime: 0,
-        }
+        build_proc_metadata(
+            self.inode_id,
+            S_IFREG | 0o000,
+            1,
+            PROC_DEFAULT_UID,
+            PROC_DEFAULT_GID,
+            0,
+            self.birthtime,
+        )
     }
 }
 
@@ -1599,6 +1596,48 @@ fn calc_blocks(size: u64, block_size: u32) -> u64 {
         0
     } else {
         (size + (block_size as u64 - 1)) / block_size as u64
+    }
+}
+
+fn current_time_seconds() -> u64 {
+    Jiffies::elapsed().as_duration().as_secs()
+}
+
+fn build_proc_metadata(
+    inode: u64,
+    mode: u32,
+    nlink: u32,
+    uid: u32,
+    gid: u32,
+    size: u64,
+    birthtime: u64,
+) -> ProcMetadata {
+    let now = current_time_seconds();
+    ProcMetadata {
+        inode,
+        mode,
+        nlink,
+        uid,
+        gid,
+        size,
+        block_size: PROC_BLOCK_SIZE,
+        blocks: calc_blocks(size, PROC_BLOCK_SIZE),
+        atime: now,
+        mtime: now,
+        ctime: now,
+        birthtime,
+    }
+}
+
+fn uid_gid_for_pid(pid: Option<usize>) -> (u32, u32) {
+    if let Some(pid) = pid {
+        if let Some(process) = Process::get_process(pid) {
+            return (process.uid(), process.gid());
+        }
+        (PROC_DEFAULT_UID, PROC_DEFAULT_GID)
+    } else {
+        let process = current_process();
+        (process.uid(), process.gid())
     }
 }
 

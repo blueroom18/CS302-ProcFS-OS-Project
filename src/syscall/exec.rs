@@ -1,6 +1,11 @@
 use core::ffi::CStr;
 
-use alloc::{sync::Arc, vec, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    sync::Arc,
+    vec,
+    vec::Vec,
+};
 use log::info;
 use ostd::arch::cpu::context::UserContext;
 use ostd::mm::{FallibleVmRead, FallibleVmWrite, Vaddr, VmReader, VmWriter};
@@ -39,6 +44,10 @@ pub fn sys_execve(
 
     let args = copy_user_args(argv, current_process)?;
     let env = copy_user_args(envp, current_process)?;
+    let env_strings: Vec<String> = env
+        .iter()
+        .map(|entry| String::from_utf8_lossy(entry).to_string())
+        .collect();
 
     let binary = crate::progs::lookup_progs(exec_name)?;
 
@@ -54,6 +63,7 @@ pub fn sys_execve(
         cmdline_bytes.push(0u8);
     }
     current_process.set_cmdline_bytes(cmdline_bytes);
+    current_process.replace_environ(env_strings);
 
     let mut new_context = current_process.exec(binary);
     setup_user_stack(current_process, &mut new_context, &args, &env)?;

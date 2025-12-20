@@ -49,7 +49,15 @@ int execute(char *command)
     }
     else if (pid == 0)
     {
-        execv(argv[0], argv);
+        char *envp[] = {
+            "PATH=/usr/local/bin:/usr/bin:/bin",
+            "USER=user",
+            "HOME=/home/user",
+            "SHELL=/bin/sh",
+            "TERM=xterm",
+            NULL
+        };
+        execve(argv[0], argv, envp);
         fprintf(stderr, "Unknown command: %s\n", argv[0]);
         exit(EXIT_FAILURE);
     }

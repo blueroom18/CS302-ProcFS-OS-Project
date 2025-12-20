@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -11,7 +12,29 @@
 #define AT_EMPTY_PATH 0x1000
 #endif
 
-static int rt_newfstatat(int dirfd, const char *path, struct stat *buf, int flags)
+struct kernel_stat {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint32_t st_mode;
+    uint32_t st_nlink;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint64_t st_rdev;
+    uint64_t __pad1;
+    int64_t st_size;
+    int64_t st_blksize;
+    int64_t st_blocks;
+    int64_t st_atime_sec;
+    int64_t st_atime_nsec;
+    int64_t st_mtime_sec;
+    int64_t st_mtime_nsec;
+    int64_t st_ctime_sec;
+    int64_t st_ctime_nsec;
+    int64_t st_birthtime_sec;
+    int64_t st_birthtime_nsec;
+};
+
+static int rt_newfstatat(int dirfd, const char *path, struct kernel_stat *buf, int flags)
 {
 #ifdef SYS_newfstatat
     return syscall(SYS_newfstatat, dirfd, path, buf, flags);
@@ -73,7 +96,7 @@ static const char *uid_to_name(uid_t uid)
     return uid == 0 ? "root" : "user";
 }
 
-static void dump_stat(const char *path, const struct stat *st)
+static void dump_stat(const char *path, const struct kernel_stat *st)
 {
     char perms[11];
     char time_buf[64];
@@ -99,19 +122,29 @@ static void dump_stat(const char *path, const struct stat *st)
            st->st_gid,
            uid_to_name(st->st_gid));
 
-    format_time(&st->st_atim, time_buf, sizeof(time_buf));
+    struct timespec ts;
+    ts.tv_sec = st->st_atime_sec;
+    ts.tv_nsec = st->st_atime_nsec;
+    format_time(&ts, time_buf, sizeof(time_buf));
     printf("Access: %s\n", time_buf);
-    format_time(&st->st_mtim, time_buf, sizeof(time_buf));
+    ts.tv_sec = st->st_mtime_sec;
+    ts.tv_nsec = st->st_mtime_nsec;
+    format_time(&ts, time_buf, sizeof(time_buf));
     printf("Modify: %s\n", time_buf);
-    format_time(&st->st_ctim, time_buf, sizeof(time_buf));
+    ts.tv_sec = st->st_ctime_sec;
+    ts.tv_nsec = st->st_ctime_nsec;
+    format_time(&ts, time_buf, sizeof(time_buf));
     printf("Change: %s\n", time_buf);
-    printf(" Birth: -\n");
+    ts.tv_sec = st->st_birthtime_sec;
+    ts.tv_nsec = st->st_birthtime_nsec;
+    format_time(&ts, time_buf, sizeof(time_buf));
+    printf(" Birth: %s\n", time_buf);
 }
 
 int main(int argc, char **argv)
 {
     const char *target = argc > 1 ? argv[1] : "/proc/version";
-    struct stat st = {0};
+    struct kernel_stat st = {0};
     int flags = target[0] == '\0' ? AT_EMPTY_PATH : 0;
 
     if (rt_newfstatat(AT_FDCWD, target, &st, flags) < 0) {
