@@ -1105,15 +1105,14 @@ impl ProcMapsInode {
 
         let mut s = String::new();
         let mappings = process.memory_space().mappings_info();
-        for (base, pages, perms) in mappings {
-            let start = base;
-            let end = base + pages * PAGE_SIZE;
-            // offset, dev, inode, pathname are not tracked; give defaults
-            let perms = perms_to_string(perms);
-            let offset = 0u64;
-            let dev = "00:00";
-            let inode = 0u64;
-            let pathname = "";
+        for info in mappings {
+            let start = info.start;
+            let end = info.end;
+            let perms = perms_to_string(info.perms);
+            let offset = info.offset as usize;
+            let dev = format!("{:02x}:{:02x}", info.dev_major, info.dev_minor);
+            let inode = info.inode as usize;
+            let pathname = info.pathname.unwrap_or_default();
             s.push_str(&format!(
                 "{:016x}-{:016x} {} {:08x} {} {} {}\n",
                 start, end, perms, offset, dev, inode, pathname
@@ -1204,25 +1203,60 @@ impl ProcSmapsInode {
 
         let mut s = String::new();
         let mappings = process.memory_space().mappings_info();
-        for (base, pages, perms) in mappings {
-            let start = base;
-            let end = base + pages * PAGE_SIZE;
-            let perms = perms_to_string(perms);
-            let offset = 0u64;
-            let dev = "00:00";
-            let inode = 0u64;
-            let pathname = "";
+        for info in mappings {
+            let start = info.start;
+            let end = info.end;
+            let perms = perms_to_string(info.perms);
+            let offset = info.offset as usize;
+            let dev = format!("{:02x}:{:02x}", info.dev_major, info.dev_minor);
+            let inode = info.inode as usize;
+            let pathname = info.pathname.clone().unwrap_or_default();
             // header line like maps
             s.push_str(&format!(
                 "{:016x}-{:016x} {} {:08x} {} {} {}\n",
                 start, end, perms, offset, dev, inode, pathname
             ));
-            let size_kb = (pages * PAGE_SIZE) / 1024;
-            let rss_kb = size_kb; // approximate resident == mapped
+            let size_kb = (end - start) / 1024;
+            let rss_kb = size_kb; // resident == mapped in this OS
+            // Determine sharing for read-only file-backed mappings
+            let sharedable = (info.inode != 0) && !perms.contains('w');
+            let mut shared_count = 1usize;
+            if sharedable {
+                let all = crate::process::Process::all_processes();
+                for other in all {
+                    if other.pid() == process.pid() {
+                        continue;
+                    }
+                    for mi in other.memory_space().mappings_info() {
+                        if mi.inode == info.inode
+                            && mi.offset == info.offset
+                            && mi.dev_major == info.dev_major
+                            && mi.dev_minor == info.dev_minor
+                            && (mi.end - mi.start) / 1024 == size_kb
+                            && !perms_to_string(mi.perms).contains('w')
+                        {
+                            shared_count += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            let shared_clean_kb = if sharedable && shared_count > 1 { size_kb } else { 0 };
+            // Approximate clean bytes loaded from file for private part
+            let loaded_kb = info.loaded_bytes / 1024;
+            let mut private_clean_kb = loaded_kb.min(rss_kb);
+            if shared_clean_kb > 0 {
+                private_clean_kb = 0;
+            }
+            let private_dirty_kb = rss_kb.saturating_sub(private_clean_kb + shared_clean_kb);
+            let pss_kb = private_clean_kb + private_dirty_kb + shared_clean_kb / shared_count;
             s.push_str(&format!("Size:\t{} kB\n", size_kb));
             s.push_str(&format!("Rss:\t{} kB\n", rss_kb));
-            s.push_str(&format!("Pss:\t{} kB\n", rss_kb));
-            s.push_str("Shared_Clean:\t0 kB\nShared_Dirty:\t0 kB\nPrivate_Clean:\t0 kB\nPrivate_Dirty:\t0 kB\n");
+            s.push_str(&format!("Pss:\t{} kB\n", pss_kb));
+            s.push_str(&format!("Shared_Clean:\t{} kB\n", shared_clean_kb));
+            s.push_str(&format!("Shared_Dirty:\t{} kB\n", 0));
+            s.push_str(&format!("Private_Clean:\t{} kB\n", private_clean_kb));
+            s.push_str(&format!("Private_Dirty:\t{} kB\n", private_dirty_kb));
         }
         Ok(s)
     }

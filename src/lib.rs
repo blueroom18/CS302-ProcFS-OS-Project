@@ -22,6 +22,6 @@ pub fn main() {
     sched::init();
     fs::init();
 
-    let process = process::Process::new(progs::lookup_progs("init_proc").unwrap());
+    let process = process::Process::new("init_proc", progs::lookup_progs("init_proc").unwrap());
     process.run();
 }

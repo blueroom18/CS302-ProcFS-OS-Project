@@ -79,8 +79,9 @@ pub struct Process {
 }
 
 impl Process {
-    pub fn new(user_prog_bin: &[u8]) -> Arc<Self> {
-        let (memory_space, user_context) = elf::create_user_space(user_prog_bin);
+    pub fn new(user_prog_name: &str, user_prog_bin: &[u8]) -> Arc<Self> {
+        let (memory_space, user_context) =
+            elf::create_user_space(user_prog_bin, Some(user_prog_name));
 
         let default_environ = vec![
             "PATH=/usr/local/bin:/usr/bin:/bin".to_string(),
@@ -155,9 +156,9 @@ impl Process {
         child_process
     }
 
-    pub fn exec(&self, binary: &[u8]) -> UserContext {
+    pub fn exec(&self, binary: &[u8], exec_path: &str) -> UserContext {
         self.memory_space.clear();
-        elf::load_user_space(binary, &self.memory_space)
+        elf::load_user_space(binary, &self.memory_space, Some(exec_path))
     }
 
     pub fn wait(&self, wait_pid: i32) -> Result<(Pid, u32)> {

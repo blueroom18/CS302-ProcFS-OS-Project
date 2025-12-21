@@ -40,9 +40,9 @@ impl UserHeap {
 
                 if new_vaddr > old_vaddr {
                     let pages = (new_vaddr - old_vaddr) / PAGE_SIZE;
-                    process
-                        .memory_space()
-                        .map(VmMapping::new(old_vaddr, pages, PageFlags::RW));
+                    let mut mapping = VmMapping::new(old_vaddr, pages, PageFlags::RW);
+                    mapping.set_pathname("[heap]");
+                    process.memory_space().map(mapping);
                 }
                 self.current_end.store(new_end, Ordering::Release);
                 Some(new_end)

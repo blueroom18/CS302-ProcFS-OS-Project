@@ -65,7 +65,7 @@ pub fn sys_execve(
     current_process.set_cmdline_bytes(cmdline_bytes);
     current_process.replace_environ(env_strings);
 
-    let mut new_context = current_process.exec(binary);
+    let mut new_context = current_process.exec(binary, exec_name);
     setup_user_stack(current_process, &mut new_context, &args, &env)?;
     *user_context = new_context;
 

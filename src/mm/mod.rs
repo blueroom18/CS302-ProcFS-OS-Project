@@ -1,7 +1,7 @@
 pub mod mapping;
 
 use alloc::{collections::linked_list::LinkedList, sync::Arc, vec::Vec};
-pub use mapping::VmMapping;
+pub use mapping::{MappingInfo, VmMapping};
 use ostd::{
     mm::{
         CachePolicy, FrameAllocOptions, MAX_USERSPACE_VADDR, PAGE_SIZE, PageFlags, PageProperty,
@@ -75,8 +75,7 @@ impl MemorySpace {
                     PageProperty::new_user(mapping.perms(), CachePolicy::Writeback),
                 );
             }
-            let mut mapping =
-                VmMapping::new(mapping.base_vaddr(), mapping.pages(), mapping.perms());
+            let mut mapping = mapping.clone_without_frames();
             mapping.set_frames(new_frames);
 
             new_mappings.push_back(mapping);
@@ -105,14 +104,10 @@ impl MemorySpace {
         self.total_mapped_bytes()
     }
 
-    /// Return a snapshot vector of mappings: (base_vaddr, pages, perms)
-    pub fn mappings_info(&self) -> Vec<(usize, usize, PageFlags)> {
+    /// Return a snapshot vector of mappings with metadata.
+    pub fn mappings_info(&self) -> Vec<MappingInfo> {
         let mappings = self.mappings.lock();
-        let mut info = Vec::new();
-        for mapping in mappings.iter() {
-            info.push((mapping.base_vaddr(), mapping.pages(), mapping.perms()));
-        }
-        info
+        mappings.iter().map(|m| m.to_info()).collect()
     }
 
     pub fn clear(&self) {
