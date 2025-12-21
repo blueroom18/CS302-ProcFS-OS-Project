@@ -1241,7 +1241,11 @@ impl ProcSmapsInode {
                     }
                 }
             }
-            let shared_clean_kb = if sharedable && shared_count > 1 { size_kb } else { 0 };
+            let shared_clean_kb = if sharedable && shared_count > 1 {
+                size_kb
+            } else {
+                0
+            };
             // Approximate clean bytes loaded from file for private part
             let loaded_kb = info.loaded_bytes / 1024;
             let mut private_clean_kb = loaded_kb.min(rss_kb);
