@@ -1,9 +1,13 @@
 const CHANGE_ENVIRON: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/change_environ");
+const CONCURRENCY_STRESS: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/concurrency_stress");
 const EAT_MEM: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/eat_mem");
 const EXEC: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/exec");
+const FD_TARGET_TEST: &[u8] =
+    include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/fd_target_test");
 const FD_TEST: &[u8] =
     include_bytes_aligned::include_bytes_aligned!(32, "../../target/user_prog/fd_test");
 const FORK: &[u8] =
@@ -49,8 +53,10 @@ pub fn init() {
     super::USER_PROGS.call_once(|| {
         let mut user_progs = alloc::collections::btree_map::BTreeMap::new();
         user_progs.insert("change_environ", CHANGE_ENVIRON);
+        user_progs.insert("concurrency_stress", CONCURRENCY_STRESS);
         user_progs.insert("eat_mem", EAT_MEM);
         user_progs.insert("exec", EXEC);
+        user_progs.insert("fd_target_test", FD_TARGET_TEST);
         user_progs.insert("fd_test", FD_TEST);
         user_progs.insert("fork", FORK);
         user_progs.insert("hello_world", HELLO_WORLD);
