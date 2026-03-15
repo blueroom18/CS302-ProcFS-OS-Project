@@ -8,3 +8,5 @@ This project implements a Process File System (procfs) in Rust as part of an ope
 - [Operating System Development Wiki](https://wiki.osdev.org/Main_Page)
 - [procfs Documentation](https://man7.org/linux/man5/proc.5.html)
 - [Linux ProcFS](https://docs.kernel.org/filesystems/proc.html)
+
+你可以查看根目录中的`操作系统ProcFS项目 （小组：project-s-os）.pdf`来了解项目细节。
